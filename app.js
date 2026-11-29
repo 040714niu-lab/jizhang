@@ -1585,10 +1585,9 @@
       el('deleteCycleBtn').classList.remove('hidden');
     } else {
       const nextNum = getNextCycleNumber();
-      const lastCycle = store.cycles[store.cycles.length - 1];
       el('cycleModalTitle').textContent = `开启第 ${nextNum} 期生活费`;
       el('cycleModalSubtitle').textContent = '输入本次发放金额，并手动选择到账账户';
-      el('cycleAmountInput').value = lastCycle ? String(lastCycle.initialAmount) : '3000';
+      el('cycleAmountInput').value = '';
       el('cycleStartInput').value = formatTodayStr();
       el('cycleTitleInput').value = `第 ${nextNum} 期生活费`;
       // 不套用上一期或默认账户，每期由用户手动选择发放地
@@ -1743,7 +1742,7 @@
     const hasOtherActive = store.cycles.some((c) => c.id !== cycle.id && c.status === 'active');
     el('autoStartNextCheck').checked = !hasOtherActive;
     el('nextCycleInlineFields').classList.toggle('hidden', hasOtherActive);
-    el('nextCycleAmountInput').value = String(cycle.initialAmount);
+    el('nextCycleAmountInput').value = '';
     // 不继承上一期，由用户手动选择下期发放到哪个账户
     populatePocketSelect(el('nextCycleReceiveSelect'), '');
 
@@ -1755,7 +1754,13 @@
     if (!cycle) return;
 
     const startNext = el('autoStartNextCheck').checked;
+    const nextAmt = startNext ? safeRoundAmount(el('nextCycleAmountInput').value || 0) : 0;
     const nextRecvId = startNext ? el('nextCycleReceiveSelect').value : '';
+    if (startNext && nextAmt <= 0) {
+      showToast('请输入大于 0 的下期发放金额');
+      el('nextCycleAmountInput').focus();
+      return;
+    }
     if (startNext && !nextRecvId) {
       showToast('请先手动选择下期生活费发放到哪个账户');
       el('nextCycleReceiveSelect').focus();
@@ -1830,7 +1835,6 @@
     }
 
     if (startNext) {
-      const nextAmt = safeRoundAmount(el('nextCycleAmountInput').value || cycle.initialAmount || 3000);
       const nextRecvAcc = getAccountById(nextRecvId);
       if (nextRecvAcc && nextRecvAcc.id !== store.primaryCardId) {
         nextRecvAcc.role = 'pocket';
@@ -1839,7 +1843,7 @@
       const newCycle = {
         id: 'cyc_' + (nowTs + 1),
         title: `第 ${nextNum} 期生活费`,
-        initialAmount: nextAmt > 0 ? nextAmt : 3000,
+        initialAmount: nextAmt,
         receiveAccountId: nextRecvId,
         startDate: today,
         status: 'active',
