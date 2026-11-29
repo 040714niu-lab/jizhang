@@ -1,9 +1,9 @@
-const CACHE_NAME = 'allowance-ledger-cache-v16';
+const CACHE_NAME = 'allowance-ledger-cache-v21';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=16',
-  './app.js?v=16',
+  './styles.css?v=21',
+  './app.js?v=21',
   './manifest.json',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

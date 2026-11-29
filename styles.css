@@ -1816,8 +1816,14 @@ button {
   font-size: 14px;
   font-weight: 500;
   text-align: right;
-  direction: rtl;
-  max-width: 170px;
+  text-align-last: right;
+  direction: ltr;
+  max-width: 190px;
+}
+
+.ios-select option {
+  direction: ltr;
+  text-align: left;
 }
 
 /* 自定义分类 & 账户类型弹窗控件 */
@@ -2158,4 +2164,364 @@ button {
   font-size: 13px;
   z-index: 80;
   white-space: nowrap;
+}
+
+/* 首页：各消费口袋实时余额分布胶囊栏 */
+.pocket-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 0 11px;
+  border-top: 0.5px solid var(--separator);
+}
+
+.pocket-chip {
+  border: none;
+  background: var(--surface-secondary);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.pocket-chip:active {
+  opacity: 0.72;
+}
+
+.pocket-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.pocket-chip-amt {
+  font-weight: 600;
+}
+
+.pocket-chip-amt.negative {
+  color: var(--red);
+}
+
+.pocket-chip.transfer-action {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 明细行：付款口袋小标签 & 内部调拨金额样式 */
+.acct-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-secondary);
+  color: var(--text-secondary);
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.link-tag.internal {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.link-tag.savings {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.item-amount.transfer_internal {
+  color: var(--accent);
+}
+
+.item-amount.transfer_savings {
+  color: var(--green);
+}
+
+/* 记一笔抽屉：付款/入账口袋横向胶囊选择条 */
+.entry-account-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+.entry-acct-caption {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.entry-acct-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  flex: 1;
+  min-width: 0;
+  padding: 1px 0;
+}
+
+.entry-acct-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.entry-acct-pill {
+  border: 1px solid transparent;
+  background: var(--surface);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.entry-acct-pill.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.entry-acct-pill-bal {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+/* 互转面板：调拨类型提示 & 可选提现手续费 */
+.transfer-scope-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.transfer-scope-badge.savings {
+  color: var(--green);
+}
+
+.transfer-scope-badge.neutral {
+  color: var(--text-secondary);
+}
+
+.transfer-fee-row {
+  margin-top: 8px;
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.transfer-fee-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.transfer-fee-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--surface-secondary);
+  border-radius: 7px;
+  padding: 3px 8px;
+  width: 96px;
+}
+
+.fee-yen {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.transfer-fee-input-wrap input {
+  border: none;
+  outline: none;
+  background: transparent;
+  width: 100%;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 期末结算：一键归集口袋清单 */
+.settle-dialog {
+  max-height: 88vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.settle-sweep-wrap {
+  margin-bottom: 10px;
+}
+
+.settle-sweep-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+  padding: 0 2px;
+}
+
+.settle-sweep-list {
+  background: var(--surface-secondary);
+  border-radius: 11px;
+  overflow: hidden;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.settle-sweep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  position: relative;
+}
+
+.settle-sweep-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 0;
+  bottom: 0;
+  height: 0.5px;
+  background: var(--separator);
+}
+
+.sweep-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+.sweep-left input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.sweep-name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sweep-amt-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--surface);
+  border-radius: 7px;
+  padding: 3px 7px;
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.sweep-amt-box input {
+  border: none;
+  outline: none;
+  background: transparent;
+  width: 100%;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settle-sweep-row.unchecked {
+  opacity: 0.52;
+}
+
+/* 添加/编辑账户：账户用途双选卡 */
+.acct-role-wrap {
+  margin-bottom: 12px;
+}
+
+.role-pill-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.role-pill-btn {
+  border: 1px solid transparent;
+  background: var(--surface-secondary);
+  color: var(--text-primary);
+  border-radius: 10px;
+  padding: 8px 9px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.role-pill-btn strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.role-pill-btn span {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.role-pill-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.role-pill-btn.active strong {
+  color: var(--accent);
+}
+
+.section-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.receive-pill {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.sweep-amt-box input::-webkit-outer-spin-button,
+.sweep-amt-box input::-webkit-inner-spin-button,
+.transfer-fee-input-wrap input::-webkit-outer-spin-button,
+.transfer-fee-input-wrap input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.sweep-amt-box input,
+.transfer-fee-input-wrap input {
+  -moz-appearance: textfield;
 }

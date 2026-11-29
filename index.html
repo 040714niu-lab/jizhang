@@ -16,7 +16,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=16" />
+  <link rel="stylesheet" href="./styles.css?v=21" />
 </head>
 <body>
   <div class="app-shell">
@@ -78,7 +78,7 @@
 
           <div class="hero-metrics-grid">
             <div class="hero-metric">
-              <span class="metric-caption">发放</span>
+              <span id="cycleInitialLabel" class="metric-caption">发放</span>
               <span id="cycleInitialAmount" class="metric-val tabular">¥0.00</span>
             </div>
             <div class="hero-metric">
@@ -91,9 +91,12 @@
             </div>
           </div>
 
+          <!-- 各消费口袋实时余额分布（点击可快速调拨） -->
+          <div id="pocketBalancesStrip" class="pocket-strip hidden"></div>
+
           <div class="hero-pill-actions" id="activeCycleActions">
             <button id="editCycleBtn" class="ios-btn neutral pill flex1">编辑</button>
-            <button id="openSettleModalBtn" class="ios-btn primary pill flex1">结算存卡</button>
+            <button id="openSettleModalBtn" class="ios-btn primary pill flex1">结算归集存卡</button>
           </div>
 
           <div id="settledCycleBanner" class="settled-bar hidden">
@@ -189,17 +192,24 @@
           </div>
         </div>
 
-        <!-- 其他账户：银行卡 / 支付宝 / 微信 -->
+        <!-- 本期消费口袋：微信 / 支付宝 / 银行卡 A/B/C -->
         <div class="ios-section-header">
-          <span>其他银行卡 / 支付宝 / 微信</span>
+          <span>本期消费口袋（微信 / 支付宝 / 银行卡）</span>
           <button id="openAddAccountBtn" type="button" class="text-link-btn">＋ 添加账户</button>
         </div>
 
-        <div id="extraAccountsList"></div>
+        <div id="pocketAccountsList"></div>
+
+        <!-- 其他独立储蓄账户（不参与本期生活费） -->
+        <div id="otherSavingsHeader" class="ios-section-header hidden">
+          <span>其他独立储蓄账户</span>
+          <span>不计入本期</span>
+        </div>
+        <div id="otherSavingsAccountsList"></div>
 
         <button id="emptyAddAccountBtn" type="button" class="ios-card add-account-placeholder">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          <span>添加其他银行卡、支付宝或微信</span>
+          <span>添加银行卡 A/B/C、支付宝或微信</span>
         </button>
       </section>
 
@@ -281,7 +291,7 @@
           </button>
         </div>
 
-        <p class="ios-footnote">当前版本 v16 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+        <p class="ios-footnote">当前版本 v21 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
       </section>
     </main>
 
@@ -326,44 +336,39 @@
 
       <div id="categoryGrid" class="category-grid"></div>
 
-      <!-- 互转面板：生活费 ↔ 账户 & 账户 ↔ 账户 -->
+      <!-- 支出/加钱 对应的付款/入账口袋选择条 -->
+      <div id="entryAccountBar" class="entry-account-bar">
+        <span id="entryAccountLabel" class="entry-acct-caption">付款</span>
+        <div id="entryAccountPills" class="entry-acct-pills"></div>
+      </div>
+
+      <!-- 统一互转面板：任意账户互转（口袋间内部调拨不算消费 + 可选手动填手续费） -->
       <div id="transferPanel" class="transfer-panel hidden">
-        <div class="transfer-dir-row three-col">
-          <button type="button" id="dirToAccountBtn" class="dir-pill active">生活费→账户</button>
-          <button type="button" id="dirFromAccountBtn" class="dir-pill">账户→生活费</button>
-          <button type="button" id="dirAcctToAcctBtn" class="dir-pill">账户互转</button>
+        <div class="transfer-acct-header">
+          <span id="transferScopeBadge" class="transfer-scope-badge">生活费内部调拨 · 不计入已花</span>
+          <button type="button" id="quickAddAcctFromPair" class="text-link-btn">＋ 添加账户</button>
         </div>
-
-        <!-- 生活费 ↔ 单账户选择 -->
-        <div id="transferSingleWrap">
-          <div class="transfer-acct-header">
-            <span id="transferAcctLabel">转入到哪个账户</span>
-            <button type="button" id="quickAddAcctFromTransfer" class="text-link-btn">＋ 添加卡/支付宝/微信</button>
+        <div id="transferPairControls" class="transfer-pair-box">
+          <div class="pair-select-card">
+            <span class="pair-caption">转出账户</span>
+            <select id="transferFromSelect" class="pair-select"></select>
+            <span id="transferFromBal" class="pair-bal tabular">余 ¥0.00</span>
           </div>
-          <div id="transferAccountList" class="transfer-acct-grid"></div>
+          <button type="button" id="swapTransferPairBtn" class="pair-swap-btn" aria-label="对调转出与转入">⇄</button>
+          <div class="pair-select-card">
+            <span class="pair-caption">转入账户</span>
+            <select id="transferToSelect" class="pair-select"></select>
+            <span id="transferToBal" class="pair-bal tabular">余 ¥0.00</span>
+          </div>
         </div>
-
-        <!-- 账户 ↔ 账户（卡/支付宝/微信之间互转） -->
-        <div id="transferPairWrap" class="hidden">
-          <div class="transfer-acct-header">
-            <span>选择转出与转入账户（双方同步入账）</span>
-            <button type="button" id="quickAddAcctFromPair" class="text-link-btn">＋ 添加账户</button>
-          </div>
-          <div id="transferPairControls" class="transfer-pair-box">
-            <div class="pair-select-card">
-              <span class="pair-caption">转出账户</span>
-              <select id="transferFromSelect" class="pair-select"></select>
-              <span id="transferFromBal" class="pair-bal tabular">余 ¥0.00</span>
-            </div>
-            <button type="button" id="swapTransferPairBtn" class="pair-swap-btn" aria-label="对调转出与转入">⇄</button>
-            <div class="pair-select-card">
-              <span class="pair-caption">转入账户</span>
-              <select id="transferToSelect" class="pair-select"></select>
-              <span id="transferToBal" class="pair-bal tabular">余 ¥0.00</span>
-            </div>
-          </div>
-          <div id="transferNeedMoreHint" class="pair-empty-hint hidden">
-            目前只有 1 个账户，请先点右上角「＋ 添加账户」添加微信、支付宝或其他银行卡后再互转
+        <div id="transferNeedMoreHint" class="pair-empty-hint hidden">
+          目前只有 1 个账户，请先点右上角「＋ 添加账户」添加微信、支付宝或其他银行卡后再互转
+        </div>
+        <div class="transfer-fee-row">
+          <span class="transfer-fee-label">提现手续费（选填，默认无）</span>
+          <div class="transfer-fee-input-wrap">
+            <span class="fee-yen">¥</span>
+            <input id="transferFeeInput" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" />
           </div>
         </div>
       </div>
@@ -421,6 +426,10 @@
           <input id="cycleAmountInput" type="number" inputmode="decimal" placeholder="3000" />
         </label>
         <label class="ios-field">
+          <span>发放到账户</span>
+          <select id="cycleReceiveAccountSelect" class="ios-select"></select>
+        </label>
+        <label class="ios-field">
           <span>发放日期</span>
           <input id="cycleStartInput" type="date" />
         </label>
@@ -438,11 +447,11 @@
     </div>
   </div>
 
-  <!-- 弹窗 3：结算本期生活费 & 结余转存专卡 -->
+  <!-- 弹窗 3：结算本期生活费 & 一键归集到往期专卡 -->
   <div id="settleModal" class="dialog-overlay hidden">
-    <div class="ios-dialog">
+    <div class="ios-dialog settle-dialog">
       <div class="dialog-head">
-        <h3>结算本期生活费</h3>
+        <h3>结算并归集存卡</h3>
         <p id="settleSummaryLine" class="dialog-sub">第 1 期 · 共使用 1 天</p>
       </div>
 
@@ -461,13 +470,22 @@
         </div>
       </div>
 
+      <!-- 一键归集各消费口袋余额清单（支持勾选与微调金额） -->
+      <div id="settleSweepWrap" class="settle-sweep-wrap hidden">
+        <div class="settle-sweep-head">
+          <span>归集以下口袋余额（默认全选清零）</span>
+          <button type="button" id="toggleAllSweepBtn" class="text-link-btn">全选/取消</button>
+        </div>
+        <div id="settleSweepList" class="settle-sweep-list"></div>
+      </div>
+
       <div class="ios-form-group">
         <label class="ios-field">
-          <span>转入金额</span>
+          <span>合计转入</span>
           <input id="settleSaveCardInput" type="number" inputmode="decimal" placeholder="0.00" />
         </label>
         <label id="settleTargetField" class="ios-field hidden">
-          <span>转入账户</span>
+          <span>转入专卡</span>
           <select id="settleAccountSelect" class="ios-select"></select>
         </label>
       </div>
@@ -482,11 +500,15 @@
           <span>下期发放额</span>
           <input id="nextCycleAmountInput" type="number" inputmode="decimal" placeholder="3000" />
         </label>
+        <label class="ios-field">
+          <span>发放到账户</span>
+          <select id="nextCycleReceiveSelect" class="ios-select"></select>
+        </label>
       </div>
 
       <div class="dialog-btn-row">
         <button id="cancelSettleBtn" class="ios-btn neutral flex1">取消</button>
-        <button id="confirmSettleBtn" class="ios-btn primary flex1">确认存卡</button>
+        <button id="confirmSettleBtn" class="ios-btn primary flex1">确认归集存卡</button>
       </div>
     </div>
   </div>
@@ -592,6 +614,20 @@
         <button type="button" class="acct-type-btn" data-acct-type="other">其他</button>
       </div>
 
+      <div id="accountRoleWrap" class="acct-role-wrap">
+        <div class="picker-mini-label">账户用途</div>
+        <div id="accountRolePills" class="role-pill-grid">
+          <button type="button" class="role-pill-btn active" data-acct-role="pocket">
+            <strong>本期消费口袋</strong>
+            <span>用于日常花销与互转，期末可一键归集</span>
+          </button>
+          <button type="button" class="role-pill-btn" data-acct-role="savings">
+            <strong>独立储蓄 / 专卡</strong>
+            <span>存放往期结余或存款，不混入本期</span>
+          </button>
+        </div>
+      </div>
+
       <div class="ios-form-group">
         <label class="ios-field">
           <span>账户名称</span>
@@ -608,7 +644,7 @@
       </div>
 
       <label id="setAsPrimaryWrap" class="ios-switch-row">
-        <span>同时设为「生活费专卡」</span>
+        <span>同时设为「往期生活费专卡」</span>
         <input id="setAsPrimaryCheck" type="checkbox" />
       </label>
 
@@ -641,6 +677,6 @@
 
   <div id="toast" class="ios-toast hidden"></div>
 
-  <script src="./app.js?v=16"></script>
+  <script src="./app.js?v=21"></script>
 </body>
 </html>

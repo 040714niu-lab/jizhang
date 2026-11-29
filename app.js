@@ -20,6 +20,8 @@
     parttime: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
     transfer_out: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>',
     transfer_in: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 7L7 17"/><path d="M17 17H7V7"/></svg>',
+    transfer_internal: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h12l-3-3"/><path d="M17 17H5l3 3"/></svg>',
+    fee: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 9h6M9 15h6M12 9v6"/></svg>',
     // 自定义可选极简图标
     tag: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
     heart: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>',
@@ -97,14 +99,39 @@
     return {
       id: 'acc_default_main',
       type: 'bank',
-      name: '默认存钱卡',
-      note: '',
+      role: 'savings',
+      name: '往期生活费专卡',
+      note: '存放往期结余',
       initialBalance: 0,
       tx: Array.isArray(legacyTx) ? legacyTx : []
     };
   }
 
-  // 兼容旧版数据：把原 cardTx 无损迁移为统一账户体系中的默认专卡
+  function createDefaultWechatAccount() {
+    return {
+      id: 'acc_default_wechat',
+      type: 'wechat',
+      role: 'pocket',
+      name: '微信',
+      note: '生活费发放入口',
+      initialBalance: 0,
+      tx: []
+    };
+  }
+
+  function createDefaultAlipayAccount() {
+    return {
+      id: 'acc_default_alipay',
+      type: 'alipay',
+      role: 'pocket',
+      name: '支付宝',
+      note: '',
+      initialBalance: 0,
+      tx: []
+    };
+  }
+
+  // 兼容旧版数据：无损迁移为「往期专卡 + 本期消费口袋（微信/支付宝/银行卡）」双层账户体系
   function normalizeStoreData(parsed) {
     const cycles = Array.isArray(parsed?.cycles) ? parsed.cycles : [];
     const customCategories = {
@@ -133,13 +160,123 @@
       primaryCardId = accounts[0].id;
     }
 
+    // 规范 role 字段：专卡固定为 savings，其余未设 role 的账户默认为 pocket（消费口袋）
+    for (const acc of accounts) {
+      if (!Array.isArray(acc.tx)) acc.tx = [];
+      if (acc.id === primaryCardId) {
+        acc.role = 'savings';
+      } else if (acc.role !== 'pocket' && acc.role !== 'savings') {
+        acc.role = 'pocket';
+      }
+    }
+
+    // 首次升级到「多口袋资金池」模型：补充默认的微信 & 支付宝口袋，并将进行中的旧周期无缝挂到微信口袋
+    if (!parsed?.migratedPocketModel) {
+      let wechatPocket = accounts.find((a) => a.role === 'pocket' && a.type === 'wechat');
+      if (!wechatPocket) {
+        wechatPocket = createDefaultWechatAccount();
+        accounts.push(wechatPocket);
+      }
+      let alipayPocket = accounts.find((a) => a.role === 'pocket' && a.type === 'alipay');
+      if (!alipayPocket) {
+        alipayPocket = createDefaultAlipayAccount();
+        accounts.push(alipayPocket);
+      }
+
+      // 将未绑定账户的进行中周期（legacy active cycle）同步到微信口袋，确保「微信余额 = 本期剩余生活费」
+      for (const c of cycles) {
+        if (c.status !== 'active') continue;
+        const initLinkId = 'cyc_init_' + c.id;
+        const alreadyHasInit = accounts.some((a) => (a.tx || []).some((t) => t.linkId === initLinkId));
+        if (!alreadyHasInit) {
+          c.receiveAccountId = c.receiveAccountId || wechatPocket.id;
+          const recvAcc = accounts.find((a) => a.id === c.receiveAccountId) || wechatPocket;
+          recvAcc.tx.push({
+            id: 'atx_init_' + c.id,
+            linkId: initLinkId,
+            linkedCycleId: c.id,
+            subtype: 'cycle_init',
+            type: 'deposit',
+            title: `${c.title}发放`,
+            note: '',
+            amount: Number(c.initialAmount || 0),
+            date: c.startDate,
+            time: '00:00',
+            createdAt: 1
+          });
+
+          for (const r of c.records || []) {
+            if (r.isTransfer) {
+              // 旧版生活费↔账户联动转账：转出/转入方为微信口袋，对方已在原账户里有一条 tx
+              const isOut = r.transferDirection === 'to_account' || r.type === 'expense';
+              r.fromAccountId = isOut ? recvAcc.id : r.linkedAccountId;
+              r.toAccountId = isOut ? r.linkedAccountId : recvAcc.id;
+              const targetAcc = accounts.find((a) => a.id === r.linkedAccountId);
+              if (targetAcc && targetAcc.role === 'pocket' && isOut) {
+                r.type = 'transfer_internal';
+                r.transferScope = 'internal';
+              } else if (targetAcc && targetAcc.role === 'savings' && isOut) {
+                r.type = 'transfer_to_savings';
+                r.transferScope = 'to_savings';
+              } else if (!isOut) {
+                r.transferScope = targetAcc && targetAcc.role === 'pocket' ? 'internal' : 'from_savings';
+                if (r.transferScope === 'internal') r.type = 'transfer_internal';
+              }
+              recvAcc.tx.push({
+                id: 'atx_mig_' + r.id,
+                linkId: r.linkId || ('mig_' + r.id),
+                linkedCycleId: c.id,
+                type: isOut ? 'withdraw' : 'deposit',
+                title: isOut ? `转出至 ${targetAcc ? targetAcc.name : '账户'}` : `从 ${targetAcc ? targetAcc.name : '账户'} 转入`,
+                note: r.note || '',
+                amount: r.amount,
+                date: r.date,
+                time: r.time || '',
+                createdAt: r.createdAt || Date.now()
+              });
+            } else {
+              const linkId = r.linkId || ('rec_lnk_' + r.id);
+              r.linkId = linkId;
+              r.accountId = r.accountId || recvAcc.id;
+              recvAcc.tx.push({
+                id: 'atx_mig_' + r.id,
+                linkId,
+                linkedCycleId: c.id,
+                type: r.type === 'expense' ? 'withdraw' : 'deposit',
+                title: r.categoryName || (r.type === 'expense' ? '消费支出' : '加钱入账'),
+                note: r.note || '',
+                amount: r.amount,
+                date: r.date,
+                time: r.time || '',
+                createdAt: r.createdAt || Date.now()
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 保证至少有一个消费口袋
+    if (!accounts.some((a) => a.role === 'pocket' && a.id !== primaryCardId)) {
+      accounts.push(createDefaultWechatAccount());
+    }
+
+    let defaultReceiveAccountId = parsed?.defaultReceiveAccountId || null;
+    if (!accounts.some((a) => a.id === defaultReceiveAccountId && a.role === 'pocket' && a.id !== primaryCardId)) {
+      const preferWechat = accounts.find((a) => a.role === 'pocket' && a.type === 'wechat' && a.id !== primaryCardId);
+      const anyPocket = accounts.find((a) => a.role === 'pocket' && a.id !== primaryCardId);
+      defaultReceiveAccountId = (preferWechat || anyPocket).id;
+    }
+
     return {
       migratedUnifiedAccounts: true,
+      migratedPocketModel: true,
       cycles,
       cardTx: [],
       customCategories,
       accounts,
-      primaryCardId
+      primaryCardId,
+      defaultReceiveAccountId
     };
   }
 
@@ -157,6 +294,32 @@
 
   const store = loadStore();
 
+  function isPocketAccount(acc) {
+    return Boolean(acc && acc.role === 'pocket' && acc.id !== store.primaryCardId);
+  }
+
+  function getPocketAccounts() {
+    return store.accounts.filter((a) => isPocketAccount(a));
+  }
+
+  function getSavingsAccounts() {
+    return store.accounts.filter((a) => !isPocketAccount(a));
+  }
+
+  function getDefaultReceiveAccount() {
+    const found = store.accounts.find((a) => a.id === store.defaultReceiveAccountId && isPocketAccount(a));
+    if (found) return found;
+    const pockets = getPocketAccounts();
+    if (pockets.length > 0) {
+      store.defaultReceiveAccountId = pockets[0].id;
+      return pockets[0];
+    }
+    const wx = createDefaultWechatAccount();
+    store.accounts.push(wx);
+    store.defaultReceiveAccountId = wx.id;
+    return wx;
+  }
+
   const ui = {
     viewingCycleId: getInitialViewingCycleId(),
     searchQuery: '',
@@ -165,13 +328,14 @@
     editingRecordId: null,
     entryType: 'expense', // 'expense' | 'topup' | 'transfer'
     selectedCatId: 'food',
-    transferDirection: 'to_account', // 'to_account' | 'from_account' | 'account_to_account'
-    transferAccountId: store.primaryCardId,
-    transferFromAccountId: store.primaryCardId,
-    transferToAccountId: store.accounts[1]?.id || store.primaryCardId,
+    selectedEntryAccountId: getDefaultReceiveAccount().id,
+    transferFromAccountId: getDefaultReceiveAccount().id,
+    transferToAccountId: getPocketAccounts()[1]?.id || store.primaryCardId,
     expr: '',
     // 周期弹窗
     editingCycleMode: false,
+    // 期末一键归集清单状态
+    settleSweepItems: [],
     // 账户存取款弹窗
     cardAdjustMode: 'deposit',
     cardAdjustTargetId: store.primaryCardId,
@@ -183,6 +347,7 @@
     // 账户添加/编辑状态
     editingAccountId: null,
     selectedAccountType: 'bank',
+    selectedAccountRole: 'pocket',
     returnToTransferAfterAccountAdd: false
   };
 
@@ -288,7 +453,22 @@
   }
 
   function getCategoryInfo(type, catId, fallbackName = '', record = null) {
-    if (record?.isTransfer || catId === 'transfer_out' || catId === 'transfer_in') {
+    if (catId === 'fee') {
+      return { id: 'fee', name: '手续费', color: '#8e8e93', iconKey: 'fee' };
+    }
+    if (record?.isTransfer || type === 'transfer_internal' || type === 'transfer_to_savings' || catId === 'transfer_out' || catId === 'transfer_in' || catId === 'transfer_internal') {
+      const fromAcc = record?.fromAccountId ? getAccountById(record.fromAccountId) : null;
+      const toAcc = record?.toAccountId ? getAccountById(record.toAccountId) : null;
+      if (fromAcc && toAcc) {
+        const isSavingsOut = type === 'transfer_to_savings' || record?.transferScope === 'to_savings';
+        const isSavingsIn = record?.transferScope === 'from_savings';
+        return {
+          id: isSavingsOut ? 'transfer_out' : (isSavingsIn ? 'transfer_in' : 'transfer_internal'),
+          name: `${fromAcc.name} → ${toAcc.name}`,
+          color: isSavingsOut ? '#2cc76f' : '#007aff',
+          iconKey: isSavingsOut ? 'transfer_out' : (isSavingsIn ? 'transfer_in' : 'transfer_internal')
+        };
+      }
       const acct = record?.linkedAccountId ? getAccountById(record.linkedAccountId) : null;
       const isOut = record?.transferDirection === 'to_account' || catId === 'transfer_out';
       const dynamicName = acct
@@ -332,6 +512,28 @@
     return store.cycles.find((c) => c.id === ui.viewingCycleId) || null;
   }
 
+  // 每笔记录对「本期实际消费(已花)」的贡献（内部调拨和提前存卡不算消费，仅手续费算消费）
+  function getRecordSpentAmount(r) {
+    const fee = Math.max(0, Number(r?.fee || 0));
+    if (r.type === 'transfer_internal' || r.type === 'transfer_to_savings') {
+      return Math.round(fee * 100) / 100;
+    }
+    if (r.type === 'expense') {
+      return Math.round(Number(r.amount || 0) * 100) / 100;
+    }
+    return 0;
+  }
+
+  // 每笔记录对「本期剩余生活费」的增减（内部调拨仅扣手续费；提前存卡扣本金+手续费；普通支出扣本金；加钱加本金）
+  function getRecordBalanceDelta(r) {
+    const amt = Number(r?.amount || 0);
+    const fee = Math.max(0, Number(r?.fee || 0));
+    if (r.type === 'transfer_internal') return -Math.round(fee * 100) / 100;
+    if (r.type === 'transfer_to_savings') return -Math.round((amt + fee) * 100) / 100;
+    if (r.type === 'expense') return -Math.round(amt * 100) / 100;
+    return Math.round(amt * 100) / 100;
+  }
+
   // 严格按日期 + 时间 + 创建顺序正序推算每笔变动后余额（保证删除退款或互转后前后连续一致）
   function computeRecordsWithRunningBalance(cycle) {
     const chronological = (cycle.records || [])
@@ -341,7 +543,7 @@
     let running = Math.round(Number(cycle.initialAmount || 0) * 100) / 100;
     const balanceMap = new Map();
     for (const r of chronological) {
-      running = Math.round((running + (r.type === 'expense' ? -r.amount : r.amount)) * 100) / 100;
+      running = Math.round((running + getRecordBalanceDelta(r)) * 100) / 100;
       balanceMap.set(r.id, running);
     }
     return balanceMap;
@@ -350,18 +552,21 @@
   function computeCycleMetrics(cycle) {
     let spent = 0;
     let topup = 0;
+    let savedEarly = 0;
     for (const r of cycle.records || []) {
-      if (r.type === 'expense') spent = Math.round((spent + r.amount) * 100) / 100;
-      else topup = Math.round((topup + r.amount) * 100) / 100;
+      const s = getRecordSpentAmount(r);
+      if (s > 0) spent = Math.round((spent + s) * 100) / 100;
+      if (r.type === 'topup') topup = Math.round((topup + Number(r.amount || 0)) * 100) / 100;
+      if (r.type === 'transfer_to_savings') savedEarly = Math.round((savedEarly + Number(r.amount || 0)) * 100) / 100;
     }
-    const totalAvailable = Math.round((cycle.initialAmount + topup) * 100) / 100;
-    const remain = Math.round((totalAvailable - spent) * 100) / 100;
+    const totalAvailable = Math.round((Number(cycle.initialAmount || 0) + topup) * 100) / 100;
+    const remain = Math.round((totalAvailable - spent - savedEarly) * 100) / 100;
     const endRef = cycle.status === 'settled' && cycle.settledDate
       ? cycle.settledDate
       : formatTodayStr();
     const usedDays = diffDaysInclusive(cycle.startDate, endRef);
 
-    return { spent, topup, totalAvailable, remain, usedDays };
+    return { spent, topup, savedEarly, totalAvailable, remain, usedDays };
   }
 
   // 账户流水同样严格按日期 + 时间 + 创建顺序正序推算每笔变动后余额
@@ -441,33 +646,50 @@
     }
   }
 
-  // 汇总本期各类消费占比，生成剩余生活费下方的多彩分类光谱条 + 每种消费百分比
-  function renderCategorySpectrum(cycle) {
-    const barEl = el('categorySpectrumBar');
-    const legendEl = el('categorySpectrumLegend');
-    const expenses = (cycle.records || []).filter((r) => r.type === 'expense');
-    const totalSpent = expenses.reduce((sum, r) => sum + r.amount, 0);
-
-    if (totalSpent <= 0 || expenses.length === 0) {
-      barEl.innerHTML = '';
-      legendEl.innerHTML = '<span class="spectrum-empty-hint">记一笔后，这里将按颜色展示各类消费占比</span>';
-      return;
-    }
-
+  // 汇总本期各类消费占比（纯内部调拨/存卡不混入消费占比，仅提现手续费计入「手续费」）
+  function collectCycleSpendingByCategory(cycle) {
     const byCat = new Map();
-    for (const r of expenses) {
+    let totalSpent = 0;
+    for (const r of cycle.records || []) {
+      if (r.type === 'transfer_internal' || r.type === 'transfer_to_savings') {
+        const fee = Math.max(0, Number(r.fee || 0));
+        if (fee > 0) {
+          totalSpent = Math.round((totalSpent + fee) * 100) / 100;
+          const prev = byCat.get('fee') || { amount: 0, info: getCategoryInfo('expense', 'fee') };
+          prev.amount = Math.round((prev.amount + fee) * 100) / 100;
+          byCat.set('fee', prev);
+        }
+        continue;
+      }
+      if (r.type !== 'expense') continue;
+      totalSpent = Math.round((totalSpent + r.amount) * 100) / 100;
       const key = r.isTransfer ? `tr_${r.linkedAccountId || 'acct'}` : r.categoryId;
-      const prev = byCat.get(key) || { amount: 0, sample: r };
+      const prev = byCat.get(key) || {
+        amount: 0,
+        info: getCategoryInfo('expense', r.categoryId, r.categoryName, r)
+      };
       prev.amount = Math.round((prev.amount + r.amount) * 100) / 100;
       byCat.set(key, prev);
     }
 
     const sorted = Array.from(byCat.values())
-      .map(({ amount, sample }) => {
-        const info = getCategoryInfo('expense', sample.categoryId, sample.categoryName, sample);
-        return { name: info.name, color: info.color, amount };
-      })
+      .map(({ amount, info }) => ({ ...info, amount, pct: totalSpent > 0 ? (amount / totalSpent) * 100 : 0 }))
       .sort((a, b) => b.amount - a.amount);
+
+    return { totalSpent, sorted };
+  }
+
+  // 汇总本期各类消费占比，生成剩余生活费下方的多彩分类光谱条 + 每种消费百分比
+  function renderCategorySpectrum(cycle) {
+    const barEl = el('categorySpectrumBar');
+    const legendEl = el('categorySpectrumLegend');
+    const { totalSpent, sorted } = collectCycleSpendingByCategory(cycle);
+
+    if (totalSpent <= 0 || sorted.length === 0) {
+      barEl.innerHTML = '';
+      legendEl.innerHTML = '<span class="spectrum-empty-hint">记一笔后，这里将按颜色展示各类消费占比</span>';
+      return;
+    }
 
     // 最多显示前 4 个核心分类，超出部分汇总为「其他」，保持 Apple Card 视觉极简
     let slices = sorted;
@@ -524,13 +746,37 @@
     remainEl.classList.toggle('negative', m.remain < 0);
 
     const statusPill = el('cycleStatusPill');
+    const pocketStripEl = el('pocketBalancesStrip');
     if (cycle.status === 'active') {
       el('cycleDateRange').textContent = `${shortDate(cycle.startDate)}起 · 第${m.usedDays}天`;
       statusPill.textContent = '进行中';
       statusPill.classList.add('active');
       el('remainTitleLabel').textContent = '剩余生活费';
-      el('thirdMetricLabel').textContent = '加钱';
-      el('thirdMetricValue').textContent = m.topup > 0 ? `+${formatMoney(m.topup)}` : '¥0';
+      if (m.savedEarly > 0 && m.topup === 0) {
+        el('thirdMetricLabel').textContent = '已转存';
+        el('thirdMetricValue').textContent = formatMoney(m.savedEarly);
+      } else {
+        el('thirdMetricLabel').textContent = '加钱';
+        el('thirdMetricValue').textContent = m.topup > 0 ? `+${formatMoney(m.topup)}` : '¥0';
+      }
+
+      // 渲染各消费口袋实时分布胶囊（点击即可快捷调拨）
+      const pockets = getPocketAccounts();
+      if (pockets.length > 0) {
+        const chipsHtml = pockets.map((acc) => {
+          const meta = ACCOUNT_TYPES[acc.type] || ACCOUNT_TYPES.other;
+          const bal = computeAccountLedger(acc.initialBalance || 0, acc.tx || []).balance;
+          return `<button type="button" class="pocket-chip" data-quick-pocket="${acc.id}">
+            <span class="pocket-chip-dot" style="background:${meta.color}"></span>
+            <span>${escapeHtml(acc.name)}</span>
+            <span class="pocket-chip-amt tabular ${bal < 0 ? 'negative' : ''}">${formatSignedBalance(bal)}</span>
+          </button>`;
+        }).join('');
+        pocketStripEl.innerHTML = chipsHtml + `<button type="button" class="pocket-chip transfer-action" data-quick-transfer="1">⇄ 调拨</button>`;
+        pocketStripEl.classList.remove('hidden');
+      } else {
+        pocketStripEl.classList.add('hidden');
+      }
 
       el('activeCycleActions').classList.remove('hidden');
       el('settledCycleBanner').classList.add('hidden');
@@ -542,16 +788,19 @@
       el('thirdMetricLabel').textContent = '存卡';
       el('thirdMetricValue').textContent = formatMoney(cycle.savedToCardAmount || 0);
 
+      pocketStripEl.classList.add('hidden');
       el('activeCycleActions').classList.add('hidden');
       el('settledCycleBanner').classList.remove('hidden');
       const targetAcc = cycle.savedToAccountId ? getAccountById(cycle.savedToAccountId) : null;
       const targetName = targetAcc ? targetAcc.name : (cycle.savedToAccountName || '存钱卡');
-      el('settledSummaryText').textContent = `已转存至「${targetName}」${formatMoney(cycle.savedToCardAmount || 0)}`;
+      el('settledSummaryText').textContent = `已归集至「${targetName}」${formatMoney(cycle.savedToCardAmount || 0)}`;
 
       const targetLatestId = getInitialViewingCycleId();
       el('backToLatestBtn').classList.toggle('hidden', targetLatestId === cycle.id);
     }
 
+    const recvAcc = cycle.receiveAccountId ? getAccountById(cycle.receiveAccountId) : null;
+    el('cycleInitialLabel').textContent = recvAcc ? `发放 · ${recvAcc.name}` : '发放';
     el('cycleInitialAmount').textContent = formatMoney(cycle.initialAmount);
     el('cycleSpentAmount').textContent = formatMoney(m.spent);
 
@@ -592,8 +841,10 @@
     const filtered = (cycle.records || []).filter((r) => {
       if (!q) return true;
       const cat = getCategoryInfo(r.type, r.categoryId, r.categoryName, r);
+      const acct = r.accountId ? getAccountById(r.accountId) : null;
       return (
         cat.name.toLowerCase().includes(q) ||
+        (acct && acct.name.toLowerCase().includes(q)) ||
         (r.note && r.note.toLowerCase().includes(q)) ||
         (r.date && r.date.toLowerCase().includes(q)) ||
         formatRecordDateTime(r).toLowerCase().includes(q) ||
@@ -615,26 +866,56 @@
 
     const renderRowHtml = (item) => {
       const cat = getCategoryInfo(item.type, item.categoryId, item.categoryName, item);
-      const sign = item.type === 'expense' ? '-' : '+';
+      const isInternal = item.type === 'transfer_internal';
+      const isToSavings = item.type === 'transfer_to_savings';
+      const fee = Math.max(0, Number(item.fee || 0));
       const safeNote = escapeHtml(item.note || '');
       const balAfter = balanceMap.get(item.id);
       const iconSvg = getCategoryIconSvg(cat);
-      const linkBadge = item.isTransfer ? '<span class="link-tag">联动</span>' : '';
+
+      let badgeHtml = '';
+      if (isInternal) {
+        badgeHtml = '<span class="link-tag internal">内部调拨</span>';
+      } else if (isToSavings) {
+        badgeHtml = '<span class="link-tag savings">提前存卡</span>';
+      } else if (item.isTransfer) {
+        badgeHtml = '<span class="link-tag">从专卡转入</span>';
+      } else if (item.accountId) {
+        const acct = getAccountById(item.accountId);
+        if (acct) badgeHtml = `<span class="acct-tag">${escapeHtml(acct.name)}</span>`;
+      }
+
+      let amountText = '';
+      let amountCls = item.type;
+      if (isInternal) {
+        amountText = `¥${item.amount.toFixed(2)}`;
+        amountCls = 'transfer_internal';
+      } else if (isToSavings) {
+        amountText = `-¥${item.amount.toFixed(2)}`;
+        amountCls = 'transfer_savings';
+      } else {
+        const sign = item.type === 'expense' ? '-' : '+';
+        amountText = `${sign}${item.amount.toFixed(2)}`;
+      }
+
       const dateTimeStr = formatRecordDateTime(item);
       const dateTimeHtml = dateTimeStr ? `<span class="item-datetime tabular">${escapeHtml(dateTimeStr)}</span>` : '';
-      const subHtml = safeNote ? `<div class="item-sub">${safeNote}</div>` : '';
+      const subParts = [];
+      if (fee > 0) subParts.push(`手续费 ¥${fee.toFixed(2)}`);
+      if (safeNote) subParts.push(safeNote);
+      const subHtml = subParts.length > 0 ? `<div class="item-sub">${subParts.join(' · ')}</div>` : '';
 
       return `<div class="ledger-item" data-id="${item.id}">
         <div class="cat-badge" style="background:${cat.color}1a;color:${cat.color}">${iconSvg}</div>
         <div class="item-mid">
           <div class="item-title">
-            <span class="item-title-name">${escapeHtml(cat.name)}${linkBadge}</span>
+            <span class="item-title-name">${escapeHtml(cat.name)}${badgeHtml}</span>
             ${dateTimeHtml}
           </div>
           ${subHtml}
         </div>
         <div class="item-right">
-          <div class="item-amount ${item.type} tabular">${sign}${item.amount.toFixed(2)}</div>
+          <div class="item-amount ${amountCls} tabular">${amountText}</div>
           <div class="item-balance-after tabular">余 ${formatSignedBalance(balAfter)}</div>
         </div>
       </div>`;
@@ -673,8 +954,9 @@
       let dayExp = 0;
       let dayTopup = 0;
       for (const item of items) {
-        if (item.type === 'expense') dayExp += item.amount;
-        else dayTopup += item.amount;
+        const s = getRecordSpentAmount(item);
+        if (s > 0) dayExp = Math.round((dayExp + s) * 100) / 100;
+        if (item.type === 'topup') dayTopup = Math.round((dayTopup + item.amount) * 100) / 100;
       }
 
       const [y, m, d] = dateStr.split('-').map(Number);
@@ -778,31 +1060,22 @@
     el('mainCardTxCollapse').classList.toggle('hidden', !primaryExpanded);
     el('cardHistoryList').innerHTML = renderTxListHtml(primary, primaryLedger, '卡余');
 
-    // 渲染其余账户（非专卡）
-    const others = store.accounts.filter((a) => a.id !== primary.id);
+    // 渲染消费口袋（微信 / 支付宝 / 银行卡 A/B/C）与其他独立储蓄账户
+    const pockets = getPocketAccounts();
+    const otherSavings = getSavingsAccounts().filter((a) => a.id !== primary.id);
     let totalAssets = primaryLedger.balance;
-    const extraEl = el('extraAccountsList');
 
-    if (others.length === 0) {
-      el('totalAssetsStrip').classList.add('hidden');
-      el('emptyAddAccountBtn').classList.remove('hidden');
-      extraEl.innerHTML = '';
-      return;
-    }
-
-    el('emptyAddAccountBtn').classList.add('hidden');
-
-    let accountsHtml = '';
-    for (const acc of others) {
+    const renderAccountCardHtml = (acc) => {
       const meta = ACCOUNT_TYPES[acc.type] || ACCOUNT_TYPES.other;
       const ledger = computeAccountLedger(acc.initialBalance || 0, acc.tx || []);
       totalAssets = Math.round((totalAssets + ledger.balance) * 100) / 100;
 
       const isExpanded = ui.expandedAccountIds.has(acc.id);
       const txCount = (acc.tx || []).length;
-      const subText = [meta.label, acc.note].filter(Boolean).join(' · ');
+      const roleNote = isPocketAccount(acc) ? '消费口袋' : '独立储蓄';
+      const subText = [meta.label, roleNote, acc.note].filter(Boolean).join(' · ');
 
-      accountsHtml += `<div class="ios-card account-card">
+      return `<div class="ios-card account-card">
         <div class="account-head">
           <div class="account-head-left">
             <div class="acct-icon-badge" style="background:${meta.color}18;color:${meta.color}">${meta.icon}</div>
@@ -815,10 +1088,12 @@
         </div>
 
         <div class="acct-mini-actions">
-          <button type="button" class="ios-btn tinted sm flex1" data-acct-adjust="deposit" data-acct-id="${acc.id}">存入</button>
+          <button type="button" class="ios-btn tinted sm flex1" data-acct-transfer="${acc.id}">互转</button>
+          <button type="button" class="ios-btn neutral sm flex1" data-acct-adjust="deposit" data-acct-id="${acc.id}">存入</button>
           <button type="button" class="ios-btn neutral sm flex1" data-acct-adjust="withdraw" data-acct-id="${acc.id}">取出</button>
-          <button type="button" class="ios-btn neutral sm flex1" data-acct-transfer="${acc.id}">互转</button>
-          <button type="button" class="ios-btn neutral sm" data-acct-primary="${acc.id}">设为专卡</button>
+          ${isPocketAccount(acc)
+            ? `<button type="button" class="ios-btn neutral sm" data-acct-primary="${acc.id}">设为专卡</button>`
+            : `<button type="button" class="ios-btn neutral sm" data-acct-pocket="${acc.id}">转回口袋</button>`}
           <button type="button" class="ios-btn neutral sm" data-acct-edit="${acc.id}">编辑</button>
         </div>
 
@@ -835,10 +1110,15 @@
 
         <div class="collapse-body ${isExpanded ? '' : 'hidden'}">${renderTxListHtml(acc, ledger, '余')}</div>
       </div>`;
-    }
+    };
 
-    extraEl.innerHTML = accountsHtml;
-    el('totalAssetsStrip').classList.remove('hidden');
+    el('pocketAccountsList').innerHTML = pockets.map(renderAccountCardHtml).join('');
+    el('otherSavingsHeader').classList.toggle('hidden', otherSavings.length === 0);
+    el('otherSavingsAccountsList').innerHTML = otherSavings.map(renderAccountCardHtml).join('');
+
+    const hasOthers = pockets.length > 0 || otherSavings.length > 0;
+    el('totalAssetsStrip').classList.toggle('hidden', !hasOthers);
+    el('emptyAddAccountBtn').classList.remove('hidden');
     el('allAccountsTotal').textContent = formatSignedBalance(totalAssets);
     el('allAccountsCount').textContent = `共 ${store.accounts.length} 个账户`;
   }
@@ -886,8 +1166,9 @@
     const cycle = getViewingCycle();
     el('statsCycleTag').textContent = cycle ? cycle.title : '暂无';
 
-    const expenses = cycle ? (cycle.records || []).filter((r) => r.type === 'expense') : [];
-    const total = expenses.reduce((s, r) => s + r.amount, 0);
+    const { totalSpent: total, sorted: sortedCats } = cycle
+      ? collectCycleSpendingByCategory(cycle)
+      : { totalSpent: 0, sorted: [] };
     el('donutTotalLabel').textContent = formatMoney(total);
 
     const sideEl = el('donutQuickSummary');
@@ -903,21 +1184,6 @@
     } else {
       sideEl.innerHTML = '<span>开启生活费后显示统计</span>';
     }
-
-    const byCat = new Map();
-    for (const r of expenses) {
-      const key = r.isTransfer ? `tr_${r.linkedAccountId || 'acct'}` : r.categoryId;
-      const prev = byCat.get(key) || { amount: 0, sample: r };
-      prev.amount += r.amount;
-      byCat.set(key, prev);
-    }
-
-    const sortedCats = Array.from(byCat.values())
-      .map(({ amount, sample }) => {
-        const info = getCategoryInfo('expense', sample.categoryId, sample.categoryName, sample);
-        return { ...info, amount, pct: total > 0 ? (amount / total) * 100 : 0 };
-      })
-      .sort((a, b) => b.amount - a.amount);
 
     drawDonut(sortedCats, total);
 
@@ -1145,22 +1411,24 @@
     if (account) {
       ui.editingAccountId = account.id;
       ui.selectedAccountType = account.type || 'bank';
+      const isPrimary = account.id === store.primaryCardId;
+      ui.selectedAccountRole = isPrimary ? 'savings' : (account.role || 'pocket');
       el('accountModalTitle').textContent = '编辑账户';
       el('accountNameInput').value = account.name || '';
       el('accountInitBalInput').value = String(account.initialBalance || 0);
       el('accountNoteInput').value = account.note || '';
-      const isPrimary = account.id === store.primaryCardId;
-      el('setAsPrimaryWrap').classList.toggle('hidden', isPrimary);
+      el('accountRoleWrap').classList.toggle('hidden', isPrimary);
       el('setAsPrimaryCheck').checked = isPrimary;
       el('deleteAccountBtn').classList.toggle('hidden', store.accounts.length <= 1);
     } else {
       ui.editingAccountId = null;
       ui.selectedAccountType = 'bank';
+      ui.selectedAccountRole = defaultSetPrimary ? 'savings' : 'pocket';
       el('accountModalTitle').textContent = '添加资产账户';
       el('accountNameInput').value = '';
       el('accountInitBalInput').value = '';
       el('accountNoteInput').value = '';
-      el('setAsPrimaryWrap').classList.remove('hidden');
+      el('accountRoleWrap').classList.remove('hidden');
       el('setAsPrimaryCheck').checked = defaultSetPrimary;
       el('deleteAccountBtn').classList.add('hidden');
     }
@@ -1173,7 +1441,13 @@
     document.querySelectorAll('.acct-type-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.acctType === ui.selectedAccountType);
     });
+    document.querySelectorAll('.role-pill-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.acctRole === ui.selectedAccountRole);
+    });
     el('accountNameInput').placeholder = meta.placeholder;
+
+    const editingPrimary = ui.editingAccountId && ui.editingAccountId === store.primaryCardId;
+    el('setAsPrimaryWrap').classList.toggle('hidden', editingPrimary || ui.selectedAccountRole === 'pocket');
   }
 
   function saveAccount() {
@@ -1185,22 +1459,33 @@
     const initBal = safeRoundAmount(el('accountInitBalInput').value || 0);
     const note = el('accountNoteInput').value.trim();
     const setAsPrimary = el('setAsPrimaryCheck').checked;
+    const role = setAsPrimary ? 'savings' : ui.selectedAccountRole;
     let savedId = ui.editingAccountId;
 
     if (ui.editingAccountId) {
       const acc = getAccountById(ui.editingAccountId);
       if (acc) {
+        // 如果这是最后一个消费口袋，不允许改为独立储蓄
+        if (role === 'savings' && isPocketAccount(acc) && getPocketAccounts().length <= 1) {
+          showToast('至少需要保留 1 个本期消费口袋');
+          return;
+        }
         acc.type = ui.selectedAccountType;
+        acc.role = acc.id === store.primaryCardId ? 'savings' : role;
         acc.name = name;
         acc.initialBalance = initBal;
         acc.note = note;
       }
-      if (setAsPrimary) store.primaryCardId = ui.editingAccountId;
+      if (setAsPrimary) {
+        store.primaryCardId = ui.editingAccountId;
+        if (acc) acc.role = 'savings';
+      }
       showToast('账户已更新');
     } else {
       const newAcc = {
         id: 'acc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
         type: ui.selectedAccountType,
+        role,
         name,
         note,
         initialBalance: initBal,
@@ -1208,24 +1493,25 @@
       };
       store.accounts.push(newAcc);
       savedId = newAcc.id;
-      if (setAsPrimary) store.primaryCardId = newAcc.id;
-      showToast(setAsPrimary ? `已添加「${name}」并设为生活费专卡` : `已添加「${name}」`);
+      if (setAsPrimary) {
+        store.primaryCardId = newAcc.id;
+        newAcc.role = 'savings';
+      }
+      showToast(setAsPrimary ? `已添加「${name}」并设为往期专卡` : `已添加「${name}」`);
     }
 
+    // 确保默认发放口袋有效
+    getDefaultReceiveAccount();
     saveStore();
     el('accountModal').classList.add('hidden');
     renderAll();
 
     if (ui.returnToTransferAfterAccountAdd) {
       ui.returnToTransferAfterAccountAdd = false;
-      if (ui.transferDirection === 'account_to_account') {
-        if (!getAccountById(ui.transferFromAccountId) || ui.transferFromAccountId === savedId) {
-          ui.transferFromAccountId = store.accounts.find((a) => a.id !== savedId)?.id || savedId;
-        }
-        ui.transferToAccountId = savedId;
-      } else {
-        ui.transferAccountId = savedId;
+      if (!getAccountById(ui.transferFromAccountId) || ui.transferFromAccountId === savedId) {
+        ui.transferFromAccountId = store.accounts.find((a) => a.id !== savedId)?.id || savedId;
       }
+      ui.transferToAccountId = savedId;
       syncEntryModalUI();
     }
   }
@@ -1245,27 +1531,68 @@
     return Math.round(n * 100) / 100;
   }
 
-  // ==================== 开启/修改周期 ====================
+  // ==================== 开启/修改周期（生活费直接发放到指定消费口袋，默认微信） ====================
+  function syncCycleInitTx(cycle, receiveAccId, createdTimeStr = null) {
+    const initLinkId = 'cyc_init_' + cycle.id;
+    removeLinkedAccountTx(initLinkId);
+    const targetAcc = getAccountById(receiveAccId) || getDefaultReceiveAccount();
+    if (!targetAcc) return;
+    if (!Array.isArray(targetAcc.tx)) targetAcc.tx = [];
+    targetAcc.tx.push({
+      id: 'atx_init_' + cycle.id,
+      linkId: initLinkId,
+      linkedCycleId: cycle.id,
+      subtype: 'cycle_init',
+      type: 'deposit',
+      title: `${cycle.title}发放`,
+      note: '',
+      amount: Number(cycle.initialAmount || 0),
+      date: cycle.startDate,
+      time: createdTimeStr || '00:00',
+      createdAt: 1
+    });
+  }
+
+  function populatePocketSelect(selectEl, selectedId = '') {
+    const pockets = getPocketAccounts();
+    const otherSavings = getSavingsAccounts().filter((a) => a.id !== store.primaryCardId);
+    const candidates = [...pockets, ...otherSavings];
+    const placeholder = '<option value="">请选择发放账户</option>';
+    const options = candidates.map((a) => {
+      const suffix = isPocketAccount(a) ? '' : '（将转回消费口袋）';
+      return `<option value="${a.id}">${escapeHtml(a.name)}${suffix}</option>`;
+    }).join('');
+    selectEl.innerHTML = placeholder + options;
+    if (selectedId && candidates.some((a) => a.id === selectedId)) {
+      selectEl.value = selectedId;
+    } else {
+      selectEl.value = '';
+    }
+  }
+
   function openCycleSetupModal(editExisting = false) {
     ui.editingCycleMode = editExisting;
     const current = getViewingCycle();
 
     if (editExisting && current) {
       el('cycleModalTitle').textContent = '编辑本期生活费';
-      el('cycleModalSubtitle').textContent = '修改发放金额、日期或名称';
+      el('cycleModalSubtitle').textContent = '修改发放金额、到账账户、日期或名称';
       el('cycleAmountInput').value = String(current.initialAmount);
       el('cycleStartInput').value = current.startDate;
       el('cycleTitleInput').value = current.title;
+      populatePocketSelect(el('cycleReceiveAccountSelect'), current.receiveAccountId || '');
       el('saveCycleModalBtn').textContent = '保存';
       el('deleteCycleBtn').classList.remove('hidden');
     } else {
       const nextNum = getNextCycleNumber();
       const lastCycle = store.cycles[store.cycles.length - 1];
       el('cycleModalTitle').textContent = `开启第 ${nextNum} 期生活费`;
-      el('cycleModalSubtitle').textContent = '输入本次发放金额与发放日期';
+      el('cycleModalSubtitle').textContent = '输入本次发放金额，并手动选择到账账户';
       el('cycleAmountInput').value = lastCycle ? String(lastCycle.initialAmount) : '3000';
       el('cycleStartInput').value = formatTodayStr();
       el('cycleTitleInput').value = `第 ${nextNum} 期生活费`;
+      // 不套用上一期或默认账户，每期由用户手动选择发放地
+      populatePocketSelect(el('cycleReceiveAccountSelect'), '');
       el('saveCycleModalBtn').textContent = '开启';
       el('deleteCycleBtn').classList.add('hidden');
     }
@@ -1277,10 +1604,20 @@
     const amount = safeRoundAmount(el('cycleAmountInput').value || 0);
     const startDate = el('cycleStartInput').value || formatTodayStr();
     const title = el('cycleTitleInput').value.trim() || `第 ${getNextCycleNumber()} 期生活费`;
+    const receiveAccountId = el('cycleReceiveAccountSelect').value;
 
     if (amount <= 0) {
       showToast('请输入大于 0 的金额');
       return;
+    }
+    if (!receiveAccountId) {
+      showToast('请先手动选择生活费发放到哪个账户');
+      el('cycleReceiveAccountSelect').focus();
+      return;
+    }
+    const chosenRecvAcc = getAccountById(receiveAccountId);
+    if (chosenRecvAcc && chosenRecvAcc.id !== store.primaryCardId) {
+      chosenRecvAcc.role = 'pocket';
     }
 
     if (ui.editingCycleMode) {
@@ -1289,6 +1626,10 @@
         current.initialAmount = amount;
         current.startDate = startDate;
         current.title = title;
+        current.receiveAccountId = receiveAccountId;
+        if (current.status === 'active' || store.accounts.some((a) => (a.tx || []).some((t) => t.linkId === 'cyc_init_' + current.id))) {
+          syncCycleInitTx(current, receiveAccountId);
+        }
         reconcileSettledCycleRollover(current);
         showToast('已更新本期信息');
       }
@@ -1297,6 +1638,7 @@
         id: 'cyc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
         title,
         initialAmount: amount,
+        receiveAccountId,
         startDate,
         status: 'active',
         settledDate: null,
@@ -1304,8 +1646,10 @@
         records: []
       };
       store.cycles.push(newCycle);
+      syncCycleInitTx(newCycle, receiveAccountId, formatTimeStr());
       ui.viewingCycleId = newCycle.id;
-      showToast(`已新开 ${title}`);
+      ui.selectedEntryAccountId = receiveAccountId;
+      showToast(`已新开 ${title}，¥${amount.toFixed(0)} 已入账「${chosenRecvAcc ? chosenRecvAcc.name : ''}」`);
     }
 
     saveStore();
@@ -1313,7 +1657,41 @@
     renderAll();
   }
 
-  // ==================== 结算存卡（默认转入当前选中的生活费专卡，也支持下拉改选） ====================
+  // ==================== 结算并一键归集各消费口袋余额到往期专卡 ====================
+  function renderSettleSweepList() {
+    const wrap = el('settleSweepWrap');
+    const listEl = el('settleSweepList');
+    if (ui.settleSweepItems.length === 0) {
+      wrap.classList.add('hidden');
+      listEl.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    listEl.innerHTML = ui.settleSweepItems.map((item, idx) => `
+      <div class="settle-sweep-row ${item.checked ? '' : 'unchecked'}">
+        <label class="sweep-left">
+          <input type="checkbox" data-sweep-check="${idx}" ${item.checked ? 'checked' : ''} />
+          <span class="sweep-name">${escapeHtml(item.name)}</span>
+        </label>
+        <div class="sweep-amt-box">
+          <span class="fee-yen">¥</span>
+          <input type="number" inputmode="decimal" step="0.01" min="0" data-sweep-amt="${idx}" value="${item.amount}" ${item.checked ? '' : 'disabled'} />
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function syncSettleSweepTotal() {
+    if (ui.settleSweepItems.length === 0) return;
+    let sum = 0;
+    for (const item of ui.settleSweepItems) {
+      if (item.checked) {
+        sum = Math.round((sum + Math.max(0, safeRoundAmount(item.amount))) * 100) / 100;
+      }
+    }
+    el('settleSaveCardInput').value = sum > 0 ? String(sum) : '0';
+  }
+
   function openSettleModal() {
     const cycle = getViewingCycle();
     if (!cycle || cycle.status !== 'active') return;
@@ -1324,14 +1702,39 @@
     el('settleSpentText').textContent = formatMoney(m.spent);
     el('settleRemainText').textContent = formatSignedBalance(m.remain);
 
-    const defaultSave = m.remain > 0 ? m.remain : 0;
-    el('settleSaveCardInput').value = defaultSave > 0 ? String(defaultSave) : '0';
+    // 扫描所有「本期消费口袋」当前正余额，默认全选一键清零归集（支持取消勾选或微调转出金额）
+    const pockets = getPocketAccounts();
+    ui.settleSweepItems = [];
+    for (const acc of pockets) {
+      const bal = computeAccountLedger(acc.initialBalance || 0, acc.tx || []).balance;
+      if (bal > 0.004) {
+        ui.settleSweepItems.push({
+          accountId: acc.id,
+          name: acc.name,
+          balance: bal,
+          checked: true,
+          amount: String(bal)
+        });
+      }
+    }
+    renderSettleSweepList();
+
+    if (ui.settleSweepItems.length > 0) {
+      syncSettleSweepTotal();
+      el('settleSaveCardInput').readOnly = true;
+    } else {
+      const defaultSave = m.remain > 0 ? m.remain : 0;
+      el('settleSaveCardInput').value = defaultSave > 0 ? String(defaultSave) : '0';
+      el('settleSaveCardInput').readOnly = false;
+    }
 
     const primary = getPrimaryAccount();
     const targetField = el('settleTargetField');
     const selectEl = el('settleAccountSelect');
     targetField.classList.remove('hidden');
-    selectEl.innerHTML = store.accounts.map((a) => {
+    const savingsList = getSavingsAccounts();
+    const targets = savingsList.length > 0 ? savingsList : store.accounts;
+    selectEl.innerHTML = targets.map((a) => {
       const tag = a.id === primary.id ? ' (专卡)' : '';
       return `<option value="${a.id}">${escapeHtml(a.name)}${tag}</option>`;
     }).join('');
@@ -1341,6 +1744,8 @@
     el('autoStartNextCheck').checked = !hasOtherActive;
     el('nextCycleInlineFields').classList.toggle('hidden', hasOtherActive);
     el('nextCycleAmountInput').value = String(cycle.initialAmount);
+    // 不继承上一期，由用户手动选择下期发放到哪个账户
+    populatePocketSelect(el('nextCycleReceiveSelect'), '');
 
     el('settleModal').classList.remove('hidden');
   }
@@ -1349,39 +1754,93 @@
     const cycle = getViewingCycle();
     if (!cycle) return;
 
+    const startNext = el('autoStartNextCheck').checked;
+    const nextRecvId = startNext ? el('nextCycleReceiveSelect').value : '';
+    if (startNext && !nextRecvId) {
+      showToast('请先手动选择下期生活费发放到哪个账户');
+      el('nextCycleReceiveSelect').focus();
+      return;
+    }
+
     const m = computeCycleMetrics(cycle);
-    const saveAmount = Math.max(0, safeRoundAmount(el('settleSaveCardInput').value || 0));
     const today = formatTodayStr();
+    const nowTime = formatTimeStr();
+    const nowTs = Date.now();
     const targetAcc = getAccountById(el('settleAccountSelect').value) || getPrimaryAccount();
+    const settleLinkId = 'stl_' + nowTs;
+
+    // 逐个从勾选的消费口袋扣除归集金额
+    const sweepDetails = [];
+    let sweepTotal = 0;
+    if (ui.settleSweepItems.length > 0) {
+      for (let i = 0; i < ui.settleSweepItems.length; i++) {
+        const item = ui.settleSweepItems[i];
+        if (!item.checked) continue;
+        const amt = Math.max(0, safeRoundAmount(item.amount));
+        if (amt <= 0) continue;
+        const acc = getAccountById(item.accountId);
+        if (!acc || acc.id === targetAcc.id) continue;
+        if (!Array.isArray(acc.tx)) acc.tx = [];
+        acc.tx.push({
+          id: 'atx_stl_' + nowTs + '_' + i,
+          linkId: settleLinkId,
+          subtype: 'rollover_out',
+          cycleId: cycle.id,
+          type: 'withdraw',
+          title: `结算归集至 ${targetAcc.name}`,
+          note: cycle.title,
+          amount: amt,
+          date: today,
+          time: nowTime,
+          createdAt: nowTs
+        });
+        sweepTotal = Math.round((sweepTotal + amt) * 100) / 100;
+        sweepDetails.push(`${acc.name}¥${amt.toFixed(2).replace(/\.00$/, '')}`);
+      }
+    }
+
+    const saveAmount = ui.settleSweepItems.length > 0
+      ? sweepTotal
+      : Math.max(0, safeRoundAmount(el('settleSaveCardInput').value || 0));
 
     cycle.status = 'settled';
     cycle.settledDate = today;
     cycle.savedToCardAmount = saveAmount;
     cycle.savedToAccountId = targetAcc.id;
     cycle.savedToAccountName = targetAcc.name;
+    cycle.settleLinkId = settleLinkId;
 
     if (saveAmount > 0) {
       if (!Array.isArray(targetAcc.tx)) targetAcc.tx = [];
+      const breakdownNote = sweepDetails.length > 0
+        ? `${sweepDetails.join(' + ')} (${m.usedDays}天)`
+        : `发¥${m.totalAvailable.toFixed(0)} · 花¥${m.spent.toFixed(2)} (${m.usedDays}天)`;
       targetAcc.tx.push({
-        id: 'ctx_' + Date.now(),
+        id: 'ctx_' + nowTs,
+        linkId: sweepDetails.length > 0 ? settleLinkId : null,
         type: 'rollover',
         cycleId: cycle.id,
-        title: `${cycle.title}结余转存`,
-        note: `发¥${m.totalAvailable.toFixed(0)} · 花¥${m.spent.toFixed(2)} (${m.usedDays}天)`,
+        title: `${cycle.title}结余归集`,
+        note: breakdownNote,
         amount: saveAmount,
         date: today,
-        time: formatTimeStr(),
-        createdAt: Date.now()
+        time: nowTime,
+        createdAt: nowTs
       });
     }
 
-    if (el('autoStartNextCheck').checked) {
+    if (startNext) {
       const nextAmt = safeRoundAmount(el('nextCycleAmountInput').value || cycle.initialAmount || 3000);
+      const nextRecvAcc = getAccountById(nextRecvId);
+      if (nextRecvAcc && nextRecvAcc.id !== store.primaryCardId) {
+        nextRecvAcc.role = 'pocket';
+      }
       const nextNum = getNextCycleNumber();
       const newCycle = {
-        id: 'cyc_' + (Date.now() + 1),
+        id: 'cyc_' + (nowTs + 1),
         title: `第 ${nextNum} 期生活费`,
         initialAmount: nextAmt > 0 ? nextAmt : 3000,
+        receiveAccountId: nextRecvId,
         startDate: today,
         status: 'active',
         settledDate: null,
@@ -1389,26 +1848,41 @@
         records: []
       };
       store.cycles.push(newCycle);
+      syncCycleInitTx(newCycle, nextRecvId, nowTime);
       ui.viewingCycleId = newCycle.id;
+      ui.selectedEntryAccountId = nextRecvId;
     }
 
     saveStore();
     el('settleModal').classList.add('hidden');
     renderAll();
-    showToast(saveAmount > 0 ? `已转存 ¥${saveAmount.toFixed(2)} 到「${targetAcc.name}」` : '已完成本期结算');
+    showToast(saveAmount > 0 ? `已归集 ¥${saveAmount.toFixed(2)} 到「${targetAcc.name}」` : '已完成本期结算');
   }
 
-  // ==================== 记一笔 & 双向联动互转 ====================
-  function ensureValidTransferPair(preferFromId = null) {
+  // ==================== 记一笔 & 统一账户互转（含内部调拨与可选手续费） ====================
+  function getTransferScope(fromAcc, toAcc) {
+    if (!fromAcc || !toAcc) return 'internal';
+    const fromPocket = isPocketAccount(fromAcc);
+    const toPocket = isPocketAccount(toAcc);
+    if (fromPocket && toPocket) return 'internal';
+    if (fromPocket && !toPocket) return 'to_savings';
+    if (!fromPocket && toPocket) return 'from_savings';
+    return 'savings_only';
+  }
+
+  function ensureValidTransferPair(preferFromId = null, preferToId = null) {
     if (store.accounts.length === 0) return;
     if (preferFromId && getAccountById(preferFromId)) {
       ui.transferFromAccountId = preferFromId;
     } else if (!getAccountById(ui.transferFromAccountId)) {
-      ui.transferFromAccountId = getPrimaryAccount().id;
+      ui.transferFromAccountId = getDefaultReceiveAccount().id;
     }
-    if (store.accounts.length >= 2) {
+    if (preferToId && getAccountById(preferToId) && preferToId !== ui.transferFromAccountId) {
+      ui.transferToAccountId = preferToId;
+    } else if (store.accounts.length >= 2) {
       if (!getAccountById(ui.transferToAccountId) || ui.transferToAccountId === ui.transferFromAccountId) {
-        const other = store.accounts.find((a) => a.id !== ui.transferFromAccountId);
+        const otherPocket = getPocketAccounts().find((a) => a.id !== ui.transferFromAccountId);
+        const other = otherPocket || store.accounts.find((a) => a.id !== ui.transferFromAccountId);
         ui.transferToAccountId = other ? other.id : ui.transferFromAccountId;
       }
     } else {
@@ -1417,9 +1891,9 @@
   }
 
   function openEntryModal(record = null, preset = null) {
-    const isAcctPairPreset = !record && preset?.entryType === 'transfer' && preset?.direction === 'account_to_account';
+    const isTransferPreset = !record && preset?.entryType === 'transfer';
     const cycle = getViewingCycle();
-    if (!cycle && !isAcctPairPreset) {
+    if (!cycle && !isTransferPreset) {
       showToast('请先开启第 1 期生活费');
       openCycleSetupModal(false);
       return;
@@ -1427,13 +1901,19 @@
 
     if (record) {
       ui.editingRecordId = record.id;
-      if (record.isTransfer) {
+      if (record.isTransfer || record.type === 'transfer_internal' || record.type === 'transfer_to_savings') {
         ui.entryType = 'transfer';
-        ui.transferDirection = record.transferDirection || (record.type === 'expense' ? 'to_account' : 'from_account');
-        ui.transferAccountId = getAccountById(record.linkedAccountId) ? record.linkedAccountId : getPrimaryAccount().id;
+        const fallbackFrom = record.fromAccountId || (record.transferDirection === 'to_account' ? getDefaultReceiveAccount().id : record.linkedAccountId);
+        const fallbackTo = record.toAccountId || (record.transferDirection === 'to_account' ? record.linkedAccountId : getDefaultReceiveAccount().id);
+        ensureValidTransferPair(fallbackFrom, fallbackTo);
+        el('transferFeeInput').value = record.fee > 0 ? String(record.fee) : '';
       } else {
         ui.entryType = record.type;
         ui.selectedCatId = record.categoryId;
+        ui.selectedEntryAccountId = (record.accountId && getAccountById(record.accountId))
+          ? record.accountId
+          : (cycle?.receiveAccountId || getDefaultReceiveAccount().id);
+        el('transferFeeInput').value = '';
       }
       ui.expr = String(record.amount);
       el('noteInput').value = record.note || '';
@@ -1445,11 +1925,11 @@
       ui.editingRecordId = null;
       ui.entryType = preset?.entryType || 'expense';
       ui.selectedCatId = getCategoriesForType('expense')[0].id;
-      ui.transferDirection = preset?.direction || 'to_account';
-      ui.transferAccountId = (preset?.accountId && getAccountById(preset.accountId))
-        ? preset.accountId
-        : getPrimaryAccount().id;
-      ensureValidTransferPair(preset?.fromAccountId || preset?.accountId || null);
+      if (!getAccountById(ui.selectedEntryAccountId) || !isPocketAccount(getAccountById(ui.selectedEntryAccountId))) {
+        ui.selectedEntryAccountId = cycle?.receiveAccountId || getDefaultReceiveAccount().id;
+      }
+      ensureValidTransferPair(preset?.fromAccountId || getDefaultReceiveAccount().id, preset?.toAccountId || null);
+      el('transferFeeInput').value = '';
       ui.expr = '';
       el('noteInput').value = '';
       el('dateInput').value = formatTodayStr();
@@ -1473,62 +1953,49 @@
     el('typeTransferBtn').classList.toggle('active', isTransfer);
 
     el('categoryGrid').classList.toggle('hidden', isTransfer);
+    el('entryAccountBar').classList.toggle('hidden', isTransfer);
     el('transferPanel').classList.toggle('hidden', !isTransfer);
 
     if (isTransfer) {
-      const dir = ui.transferDirection;
-      const isPair = dir === 'account_to_account';
-      const toAcct = dir === 'to_account';
+      ensureValidTransferPair();
+      const hasTwo = store.accounts.length >= 2;
+      el('transferPairControls').classList.toggle('hidden', !hasTwo);
+      el('transferNeedMoreHint').classList.toggle('hidden', hasTwo);
 
-      el('dirToAccountBtn').classList.toggle('active', toAcct);
-      el('dirFromAccountBtn').classList.toggle('active', dir === 'from_account');
-      el('dirAcctToAcctBtn').classList.toggle('active', isPair);
-      // 编辑生活费里的旧联动记录时不允许切到纯账户互转
-      el('dirAcctToAcctBtn').disabled = Boolean(ui.editingRecordId);
-
-      el('transferSingleWrap').classList.toggle('hidden', isPair);
-      el('transferPairWrap').classList.toggle('hidden', !isPair);
-
-      if (isPair) {
-        ensureValidTransferPair();
-        const hasTwo = store.accounts.length >= 2;
-        el('transferPairControls').classList.toggle('hidden', !hasTwo);
-        el('transferNeedMoreHint').classList.toggle('hidden', hasTwo);
-
-        if (hasTwo) {
-          const opts = store.accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join('');
-          el('transferFromSelect').innerHTML = opts;
-          el('transferToSelect').innerHTML = opts;
-          el('transferFromSelect').value = ui.transferFromAccountId;
-          el('transferToSelect').value = ui.transferToAccountId;
-
-          const fromAcc = getAccountById(ui.transferFromAccountId);
-          const toAcc = getAccountById(ui.transferToAccountId);
-          const fromBal = fromAcc ? computeAccountLedger(fromAcc.initialBalance || 0, fromAcc.tx || []).balance : 0;
-          const toBal = toAcc ? computeAccountLedger(toAcc.initialBalance || 0, toAcc.tx || []).balance : 0;
-          el('transferFromBal').textContent = `当前余 ${formatSignedBalance(fromBal)}`;
-          el('transferToBal').textContent = `当前余 ${formatSignedBalance(toBal)}`;
-        }
-      } else {
-        el('transferAcctLabel').textContent = toAcct ? '转入到哪个账户（双方同步入账）' : '从哪个账户转入生活费（双方同步扣增）';
-
-        if (!getAccountById(ui.transferAccountId)) {
-          ui.transferAccountId = getPrimaryAccount().id;
-        }
-
-        el('transferAccountList').innerHTML = store.accounts.map((acc) => {
-          const meta = ACCOUNT_TYPES[acc.type] || ACCOUNT_TYPES.other;
-          const ledger = computeAccountLedger(acc.initialBalance || 0, acc.tx || []);
-          const selected = acc.id === ui.transferAccountId;
-          const primaryMark = acc.id === store.primaryCardId ? ' · 专卡' : '';
-          return `<button type="button" class="transfer-acct-opt ${selected ? 'selected' : ''}" data-tr-acct="${acc.id}">
-            <span class="transfer-acct-mini-icon" style="background:${meta.color}18;color:${meta.color}">${meta.icon}</span>
-            <span class="transfer-acct-meta">
-              <div class="transfer-acct-name">${escapeHtml(acc.name)}${primaryMark}</div>
-              <div class="transfer-acct-bal tabular">余 ${formatSignedBalance(ledger.balance)}</div>
-            </span>
-          </button>`;
+      if (hasTwo) {
+        // 先列消费口袋，再列专卡/独立储蓄，一目了然
+        const ordered = [...getPocketAccounts(), ...getSavingsAccounts()];
+        const opts = ordered.map((a) => {
+          const suffix = a.id === store.primaryCardId ? '（专卡）' : (isPocketAccount(a) ? '' : '（储蓄）');
+          return `<option value="${a.id}">${escapeHtml(a.name)}${suffix}</option>`;
         }).join('');
+        el('transferFromSelect').innerHTML = opts;
+        el('transferToSelect').innerHTML = opts;
+        el('transferFromSelect').value = ui.transferFromAccountId;
+        el('transferToSelect').value = ui.transferToAccountId;
+
+        const fromAcc = getAccountById(ui.transferFromAccountId);
+        const toAcc = getAccountById(ui.transferToAccountId);
+        const fromBal = fromAcc ? computeAccountLedger(fromAcc.initialBalance || 0, fromAcc.tx || []).balance : 0;
+        const toBal = toAcc ? computeAccountLedger(toAcc.initialBalance || 0, toAcc.tx || []).balance : 0;
+        el('transferFromBal').textContent = `当前余 ${formatSignedBalance(fromBal)}`;
+        el('transferToBal').textContent = `当前余 ${formatSignedBalance(toBal)}`;
+
+        const scope = getTransferScope(fromAcc, toAcc);
+        const scopeBadge = el('transferScopeBadge');
+        scopeBadge.classList.remove('savings', 'neutral');
+        if (scope === 'internal') {
+          scopeBadge.textContent = '生活费内部调拨 · 不计入已花';
+        } else if (scope === 'to_savings') {
+          scopeBadge.textContent = '提前转存专卡 · 不计入日常消费';
+          scopeBadge.classList.add('savings');
+        } else if (scope === 'from_savings') {
+          scopeBadge.textContent = '从专卡转入本期生活费';
+          scopeBadge.classList.add('savings');
+        } else {
+          scopeBadge.textContent = '储蓄账户互转 · 不影响本期生活费';
+          scopeBadge.classList.add('neutral');
+        }
       }
     } else {
       const cats = getCategoriesForType(ui.entryType);
@@ -1547,6 +2014,21 @@
           <span class="cat-option-label">自定义</span>
         </button>
       `;
+
+      // 渲染付款/入账口袋横向胶囊条
+      const pockets = getPocketAccounts();
+      if (!pockets.some((a) => a.id === ui.selectedEntryAccountId) && pockets.length > 0) {
+        ui.selectedEntryAccountId = pockets[0].id;
+      }
+      el('entryAccountLabel').textContent = ui.entryType === 'expense' ? '付款' : '入账';
+      el('entryAccountPills').innerHTML = pockets.map((acc) => {
+        const bal = computeAccountLedger(acc.initialBalance || 0, acc.tx || []).balance;
+        const selected = acc.id === ui.selectedEntryAccountId;
+        return `<button type="button" class="entry-acct-pill ${selected ? 'selected' : ''}" data-entry-acct="${acc.id}">
+          <span>${escapeHtml(acc.name)}</span>
+          <span class="entry-acct-pill-bal tabular">${formatSignedBalance(bal)}</span>
+        </button>`;
+      }).join('');
     }
 
     updateAmountDisplay();
@@ -1565,6 +2047,14 @@
     return /\d+(\.\d*)?[+-]\d+(\.\d*)?$/.test(exprStr);
   }
 
+  function getAccountBaseBalanceExcludingLink(acc, excludeLinkId) {
+    if (!acc) return 0;
+    const filteredTx = excludeLinkId
+      ? (acc.tx || []).filter((t) => t.linkId !== excludeLinkId)
+      : (acc.tx || []);
+    return computeAccountLedger(acc.initialBalance || 0, filteredTx).balance;
+  }
+
   function updateAmountDisplay() {
     const hasOp = /[+-]/.test(ui.expr.slice(1));
     el('exprPreview').textContent = hasOp ? ui.expr : '';
@@ -1577,9 +2067,12 @@
     el('submitKeyBtn').textContent = hasEvaluableExpr(ui.expr) ? '=' : '完成';
 
     const hintEl = el('afterBalanceHint');
+    const cycle = getViewingCycle();
+    const oldRec = (cycle && ui.editingRecordId)
+      ? (cycle.records || []).find((r) => r.id === ui.editingRecordId)
+      : null;
 
-    // 账户 ↔ 账户 实时双边余额预览
-    if (ui.entryType === 'transfer' && ui.transferDirection === 'account_to_account') {
+    if (ui.entryType === 'transfer') {
       if (store.accounts.length < 2) {
         hintEl.textContent = '需至少 2 个账户才能互转';
         hintEl.classList.remove('over');
@@ -1593,14 +2086,17 @@
         hintEl.classList.add('over');
         return;
       }
-      const nextFrom = Math.round((computeAccountLedger(fromAcc.initialBalance || 0, fromAcc.tx || []).balance - val) * 100) / 100;
-      const nextTo = Math.round((computeAccountLedger(toAcc.initialBalance || 0, toAcc.tx || []).balance + val) * 100) / 100;
-      hintEl.textContent = `${fromAcc.name}余 ${formatSignedBalance(nextFrom)} · ${toAcc.name}余 ${formatSignedBalance(nextTo)}`;
+      const fee = Math.max(0, safeRoundAmount(el('transferFeeInput').value || 0));
+      const baseFrom = getAccountBaseBalanceExcludingLink(fromAcc, oldRec?.linkId);
+      const baseTo = getAccountBaseBalanceExcludingLink(toAcc, oldRec?.linkId);
+      const nextFrom = Math.round((baseFrom - val - fee) * 100) / 100;
+      const nextTo = Math.round((baseTo + val) * 100) / 100;
+      const feeNote = fee > 0 ? `（含费¥${fee.toFixed(2)}）` : '';
+      hintEl.textContent = `${fromAcc.name}余 ${formatSignedBalance(nextFrom)} · ${toAcc.name}余 ${formatSignedBalance(nextTo)}${feeNote}`;
       hintEl.classList.toggle('over', nextFrom < 0 || nextTo < 0);
       return;
     }
 
-    const cycle = getViewingCycle();
     if (!cycle) {
       hintEl.textContent = '尚未开启生活费周期';
       hintEl.classList.add('over');
@@ -1608,27 +2104,18 @@
     }
 
     let baseCycleRemain = computeCycleMetrics(cycle).remain;
-    const oldRec = ui.editingRecordId ? (cycle.records || []).find((r) => r.id === ui.editingRecordId) : null;
     if (oldRec) {
-      baseCycleRemain = Math.round((baseCycleRemain + (oldRec.type === 'expense' ? oldRec.amount : -oldRec.amount)) * 100) / 100;
+      baseCycleRemain = Math.round((baseCycleRemain - getRecordBalanceDelta(oldRec)) * 100) / 100;
     }
+    const nextRemain = Math.round((baseCycleRemain + (ui.entryType === 'expense' ? -val : val)) * 100) / 100;
 
-    if (ui.entryType === 'transfer') {
-      const toAcct = ui.transferDirection === 'to_account';
-      const nextCycleRemain = Math.round((baseCycleRemain + (toAcct ? -val : val)) * 100) / 100;
-      const acct = getAccountById(ui.transferAccountId) || getPrimaryAccount();
-      let baseAcctBal = computeAccountLedger(acct.initialBalance || 0, acct.tx || []).balance;
-      if (oldRec?.linkId) {
-        const oldLinked = (acct.tx || []).find((t) => t.linkId === oldRec.linkId);
-        if (oldLinked) {
-          baseAcctBal = Math.round((baseAcctBal + (oldLinked.type === 'withdraw' ? oldLinked.amount : -oldLinked.amount)) * 100) / 100;
-        }
-      }
-      const nextAcctBal = Math.round((baseAcctBal + (toAcct ? val : -val)) * 100) / 100;
-      hintEl.textContent = `本期余 ${formatSignedBalance(nextCycleRemain)} · ${acct.name}余 ${formatSignedBalance(nextAcctBal)}`;
-      hintEl.classList.toggle('over', nextCycleRemain < 0 || nextAcctBal < 0);
+    const chosenAcct = getAccountById(ui.selectedEntryAccountId);
+    if (chosenAcct) {
+      const baseAcctBal = getAccountBaseBalanceExcludingLink(chosenAcct, oldRec?.linkId);
+      const nextAcctBal = Math.round((baseAcctBal + (ui.entryType === 'expense' ? -val : val)) * 100) / 100;
+      hintEl.textContent = `${chosenAcct.name}余 ${formatSignedBalance(nextAcctBal)} · 本期余 ${formatSignedBalance(nextRemain)}`;
+      hintEl.classList.toggle('over', nextRemain < 0 || nextAcctBal < 0);
     } else {
-      const nextRemain = Math.round((baseCycleRemain + (ui.entryType === 'expense' ? -val : val)) * 100) / 100;
       hintEl.textContent = `变动后余 ${formatSignedBalance(nextRemain)}`;
       hintEl.classList.toggle('over', nextRemain < 0);
     }
@@ -1688,8 +2175,16 @@
     const rawTimeVal = el('timeInput').value;
     const noteVal = el('noteInput').value.trim();
 
-    // 账户 ↔ 账户 之间互转（例如：存钱卡 → 微信零钱 / 支付宝）
-    if (ui.entryType === 'transfer' && ui.transferDirection === 'account_to_account') {
+    const cycle = getViewingCycle();
+    const existingIdx = (cycle && ui.editingRecordId)
+      ? (cycle.records || []).findIndex((r) => r.id === ui.editingRecordId)
+      : -1;
+    const oldRec = existingIdx !== -1 ? cycle.records[existingIdx] : null;
+    const nowTs = oldRec ? oldRec.createdAt : Date.now();
+    const timeVal = rawTimeVal || (oldRec ? getRecordTimeStr(oldRec) : '') || formatTimeStr();
+
+    // 统一互转（含口袋内部调拨、提前存专卡、从专卡借入、储蓄账户间互转 + 可选手动手续费）
+    if (ui.entryType === 'transfer') {
       if (store.accounts.length < 2) {
         showToast('请先添加至少两个账户再互转');
         return;
@@ -1705,9 +2200,18 @@
         return;
       }
 
-      const linkId = 'alnk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      const nowTs = Date.now();
-      const timeVal = rawTimeVal || formatTimeStr(new Date(nowTs));
+      const fee = Math.max(0, safeRoundAmount(el('transferFeeInput').value || 0));
+      const scope = getTransferScope(fromAcc, toAcc);
+      if (scope !== 'savings_only' && !cycle) {
+        showToast('请先开启一期生活费');
+        return;
+      }
+
+      if (oldRec?.linkId) {
+        removeLinkedAccountTx(oldRec.linkId);
+      }
+
+      const linkId = oldRec?.linkId || ('tr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
       if (!Array.isArray(fromAcc.tx)) fromAcc.tx = [];
       if (!Array.isArray(toAcc.tx)) toAcc.tx = [];
 
@@ -1715,6 +2219,7 @@
         id: 'atx_' + nowTs + '_out',
         linkId,
         linkType: 'account_transfer',
+        linkedCycleId: scope !== 'savings_only' && cycle ? cycle.id : null,
         peerAccountId: toAcc.id,
         type: 'withdraw',
         title: `转出至 ${toAcc.name}`,
@@ -1725,10 +2230,29 @@
         createdAt: nowTs
       });
 
+      if (fee > 0) {
+        fromAcc.tx.push({
+          id: 'atx_' + nowTs + '_fee',
+          linkId,
+          linkType: 'account_transfer',
+          subtype: 'transfer_fee',
+          linkedCycleId: scope !== 'savings_only' && cycle ? cycle.id : null,
+          peerAccountId: toAcc.id,
+          type: 'withdraw',
+          title: '提现手续费',
+          note: `转至 ${toAcc.name}${noteVal ? ' · ' + noteVal : ''}`,
+          amount: fee,
+          date: dateVal,
+          time: timeVal,
+          createdAt: nowTs + 1
+        });
+      }
+
       toAcc.tx.push({
         id: 'atx_' + nowTs + '_in',
         linkId,
         linkType: 'account_transfer',
+        linkedCycleId: scope !== 'savings_only' && cycle ? cycle.id : null,
         peerAccountId: fromAcc.id,
         type: 'deposit',
         title: `从 ${fromAcc.name} 转入`,
@@ -1739,82 +2263,73 @@
         createdAt: nowTs
       });
 
+      if (scope !== 'savings_only' && cycle) {
+        if (!Array.isArray(cycle.records)) cycle.records = [];
+        const recType = scope === 'internal'
+          ? 'transfer_internal'
+          : (scope === 'to_savings' ? 'transfer_to_savings' : 'topup');
+        const cycleRec = {
+          id: oldRec ? oldRec.id : ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+          linkId,
+          isTransfer: true,
+          transferScope: scope,
+          fromAccountId: fromAcc.id,
+          toAccountId: toAcc.id,
+          linkedAccountId: scope === 'to_savings' ? toAcc.id : fromAcc.id,
+          type: recType,
+          categoryId: scope === 'internal' ? 'transfer_internal' : (scope === 'to_savings' ? 'transfer_out' : 'transfer_in'),
+          categoryName: `${fromAcc.name} → ${toAcc.name}`,
+          amount,
+          fee,
+          note: noteVal,
+          date: dateVal,
+          time: timeVal,
+          createdAt: nowTs
+        };
+
+        if (existingIdx !== -1) cycle.records[existingIdx] = cycleRec;
+        else cycle.records.push(cycleRec);
+        reconcileSettledCycleRollover(cycle);
+      } else if (existingIdx !== -1 && cycle) {
+        // 如果编辑旧记录时改成了纯储蓄间互转，从周期明细中移除
+        cycle.records.splice(existingIdx, 1);
+      }
+
       saveStore();
       closeEntryModal();
       renderAll();
-      showToast(`已从「${fromAcc.name}」转出 ¥${amount.toFixed(2)} 至「${toAcc.name}」`);
+      const feeMsg = fee > 0 ? `（含手续费 ¥${fee.toFixed(2)}）` : '';
+      if (scope === 'internal') {
+        showToast(`已内部调拨 ¥${amount.toFixed(2)}：${fromAcc.name} → ${toAcc.name}${feeMsg}`);
+      } else if (scope === 'to_savings') {
+        showToast(`已提前存卡 ¥${amount.toFixed(2)} 至「${toAcc.name}」${feeMsg}`);
+      } else if (scope === 'from_savings') {
+        showToast(`已从「${fromAcc.name}」转入 ¥${amount.toFixed(2)} 到「${toAcc.name}」`);
+      } else {
+        showToast(`已互转 ¥${amount.toFixed(2)}：${fromAcc.name} → ${toAcc.name}${feeMsg}`);
+      }
       return;
     }
 
-    const cycle = getViewingCycle();
     if (!cycle) {
       showToast('请先开启一期生活费');
       return;
     }
     if (!Array.isArray(cycle.records)) cycle.records = [];
 
-    const existingIdx = ui.editingRecordId
-      ? cycle.records.findIndex((r) => r.id === ui.editingRecordId)
-      : -1;
-    const oldRec = existingIdx !== -1 ? cycle.records[existingIdx] : null;
-    const nowTs = oldRec ? oldRec.createdAt : Date.now();
-    const timeVal = rawTimeVal || (oldRec ? getRecordTimeStr(oldRec) : '') || formatTimeStr();
-
-    // 若旧记录是联动互转，先清理旧的账户端联动记录
     if (oldRec?.linkId) {
       removeLinkedAccountTx(oldRec.linkId);
     }
 
-    if (ui.entryType === 'transfer') {
-      const targetAcc = getAccountById(ui.transferAccountId) || getPrimaryAccount();
-      const toAcct = ui.transferDirection === 'to_account';
-      const linkId = oldRec?.linkId || ('lnk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
-
-      const cycleRec = {
-        id: oldRec ? oldRec.id : ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
-        linkId,
-        isTransfer: true,
-        transferDirection: ui.transferDirection,
-        linkedAccountId: targetAcc.id,
-        type: toAcct ? 'expense' : 'topup',
-        categoryId: toAcct ? 'transfer_out' : 'transfer_in',
-        categoryName: toAcct ? `转出至 ${targetAcc.name}` : `从 ${targetAcc.name} 转入`,
-        amount,
-        note: noteVal,
-        date: dateVal,
-        time: timeVal,
-        createdAt: nowTs
-      };
-
-      if (existingIdx !== -1) cycle.records[existingIdx] = cycleRec;
-      else cycle.records.push(cycleRec);
-
-      if (!Array.isArray(targetAcc.tx)) targetAcc.tx = [];
-      targetAcc.tx.push({
-        id: 'atx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
-        linkId,
-        linkedCycleId: cycle.id,
-        type: toAcct ? 'deposit' : 'withdraw',
-        title: toAcct ? `从 ${cycle.title} 转入` : `转出至 ${cycle.title}`,
-        note: noteVal,
-        amount,
-        date: dateVal,
-        time: timeVal,
-        createdAt: nowTs
-      });
-
-      reconcileSettledCycleRollover(cycle);
-      saveStore();
-      closeEntryModal();
-      renderAll();
-      showToast(toAcct ? `已同步转入「${targetAcc.name}」¥${amount.toFixed(2)}` : `已从「${targetAcc.name}」同步转入生活费`);
-      return;
-    }
-
-    // 普通支出或加钱
+    // 普通支出或加钱（同步扣减/增加对应消费口袋余额）
     const catInfo = getCategoryInfo(ui.entryType, ui.selectedCatId);
+    const chosenAcct = getAccountById(ui.selectedEntryAccountId) || getDefaultReceiveAccount();
+    const linkId = oldRec?.linkId || ('rec_lnk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+
     const normalRec = {
       id: oldRec ? oldRec.id : ('rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
+      linkId,
+      accountId: chosenAcct.id,
       type: ui.entryType,
       categoryId: ui.selectedCatId,
       categoryName: catInfo.name,
@@ -1825,12 +2340,26 @@
       createdAt: nowTs
     };
 
+    if (!Array.isArray(chosenAcct.tx)) chosenAcct.tx = [];
+    chosenAcct.tx.push({
+      id: 'atx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      linkId,
+      linkedCycleId: cycle.id,
+      type: ui.entryType === 'expense' ? 'withdraw' : 'deposit',
+      title: catInfo.name,
+      note: noteVal,
+      amount,
+      date: dateVal,
+      time: timeVal,
+      createdAt: nowTs
+    });
+
     if (existingIdx !== -1) {
       cycle.records[existingIdx] = normalRec;
-      showToast('已修改，前后余额已重算');
+      showToast('已修改，口袋与本期余额已重算');
     } else {
       cycle.records.push(normalRec);
-      showToast('已记账');
+      showToast(`已记账（${chosenAcct.name}）`);
     }
 
     reconcileSettledCycleRollover(cycle);
@@ -1849,55 +2378,67 @@
     const fmtOffset = (offsetDays) => formatTodayStr(new Date(now.getTime() + offsetDays * 86400000));
     const cyc1Id = 'demo_cyc_1';
     const cyc2Id = 'demo_cyc_2';
-    const demoBankId = 'acc_default_main';
-    const demoAlipayId = 'acc_demo_alipay';
-    const demoLinkId = 'lnk_demo_1';
+    const demoSavingsId = 'acc_default_main';
+    const demoWechatId = 'acc_default_wechat';
+    const demoAlipayId = 'acc_default_alipay';
+    const demoBankAId = 'acc_demo_bank_a';
 
     store.cycles = [
       {
         id: cyc1Id,
         title: '第 1 期生活费',
         initialAmount: 3000,
+        receiveAccountId: demoWechatId,
         startDate: fmtOffset(-25),
         status: 'settled',
         settledDate: fmtOffset(-6),
         savedToCardAmount: 680,
-        savedToAccountId: demoBankId,
-        savedToAccountName: '招商银行存钱卡',
+        savedToAccountId: demoSavingsId,
+        savedToAccountName: '往期生活费专卡',
         records: [
-          { id: 'd1', type: 'expense', categoryId: 'food', amount: 1120, note: '三餐汇总', date: fmtOffset(-15), time: '12:15', createdAt: 1 },
-          { id: 'd2', type: 'expense', categoryId: 'shopping', amount: 560, note: '秋冬外套', date: fmtOffset(-12), time: '16:40', createdAt: 2 },
-          { id: 'd3', type: 'expense', categoryId: 'daily', amount: 340, note: '超市采购', date: fmtOffset(-10), time: '19:20', createdAt: 3 },
-          { id: 'd4', type: 'expense', categoryId: 'fun', amount: 300, note: '周末聚餐', date: fmtOffset(-8), time: '20:05', createdAt: 4 }
+          { id: 'd1', type: 'expense', accountId: demoWechatId, categoryId: 'food', amount: 1120, note: '三餐汇总', date: fmtOffset(-15), time: '12:15', createdAt: 1 },
+          { id: 'd2', type: 'expense', accountId: demoAlipayId, categoryId: 'shopping', amount: 560, note: '秋冬外套', date: fmtOffset(-12), time: '16:40', createdAt: 2 },
+          { id: 'd3', type: 'expense', accountId: demoWechatId, categoryId: 'daily', amount: 340, note: '超市采购', date: fmtOffset(-10), time: '19:20', createdAt: 3 },
+          { id: 'd4', type: 'expense', accountId: demoWechatId, categoryId: 'fun', amount: 300, note: '周末聚餐', date: fmtOffset(-8), time: '20:05', createdAt: 4 }
         ]
       },
       {
         id: cyc2Id,
         title: '第 2 期生活费',
         initialAmount: 3000,
+        receiveAccountId: demoWechatId,
         startDate: fmtOffset(-5),
         status: 'active',
         settledDate: null,
         savedToCardAmount: 0,
         records: [
-          { id: 'd5', type: 'expense', categoryId: 'food', amount: 35.5, note: '黄焖鸡米饭', date: fmtOffset(-2), time: '12:28', createdAt: 5 },
-          { id: 'd6', type: 'expense', categoryId: 'daily', amount: 89, note: '纸巾洗衣液', date: fmtOffset(-1), time: '15:10', createdAt: 6 },
           {
-            id: 'd7', linkId: demoLinkId, isTransfer: true, transferDirection: 'to_account', linkedAccountId: demoAlipayId,
-            type: 'expense', categoryId: 'transfer_out', categoryName: '转出至 支付宝',
-            amount: 500, note: '转到余额宝备用', date: fmtOffset(-1), time: '18:30', createdAt: 7
+            id: 'd5', linkId: 'demo_tr_ali', isTransfer: true, transferScope: 'internal',
+            fromAccountId: demoWechatId, toAccountId: demoAlipayId,
+            type: 'transfer_internal', categoryId: 'transfer_internal', categoryName: '微信 → 支付宝',
+            amount: 500, fee: 0, note: '网购与水电缴费备用', date: fmtOffset(-3), time: '10:00', createdAt: 5
           },
-          { id: 'd8', type: 'expense', categoryId: 'drink', amount: 18, note: '美式咖啡', date: fmtOffset(0), time: '09:15', createdAt: 8 },
-          { id: 'd9', type: 'expense', categoryId: 'food', amount: 28, note: '牛肉面', date: fmtOffset(0), time: '12:35', createdAt: 9 }
+          {
+            id: 'd6', linkId: 'demo_tr_bank', isTransfer: true, transferScope: 'internal',
+            fromAccountId: demoWechatId, toAccountId: demoBankAId,
+            type: 'transfer_internal', categoryId: 'transfer_internal', categoryName: '微信 → 招商银行A',
+            amount: 1000, fee: 0.4, note: '提现到银行卡购物（优惠手续费）', date: fmtOffset(-2), time: '11:20', createdAt: 6
+          },
+          { id: 'd7', linkId: 'demo_exp_1', accountId: demoWechatId, type: 'expense', categoryId: 'food', categoryName: '餐饮', amount: 35.5, note: '黄焖鸡米饭', date: fmtOffset(-2), time: '12:28', createdAt: 7 },
+          { id: 'd8', linkId: 'demo_exp_2', accountId: demoAlipayId, type: 'expense', categoryId: 'daily', categoryName: '日用', amount: 89, note: '纸巾洗衣液', date: fmtOffset(-1), time: '15:10', createdAt: 8 },
+          { id: 'd9', linkId: 'demo_exp_3', accountId: demoBankAId, type: 'expense', categoryId: 'shopping', categoryName: '购物', amount: 268, note: '球鞋', date: fmtOffset(-1), time: '18:30', createdAt: 9 },
+          { id: 'd10', linkId: 'demo_exp_4', accountId: demoWechatId, type: 'expense', categoryId: 'drink', categoryName: '饮品', amount: 18, note: '美式咖啡', date: fmtOffset(0), time: '09:15', createdAt: 10 },
+          { id: 'd11', linkId: 'demo_exp_5', accountId: demoWechatId, type: 'expense', categoryId: 'food', categoryName: '餐饮', amount: 28, note: '牛肉面', date: fmtOffset(0), time: '12:35', createdAt: 11 }
         ]
       }
     ];
 
     store.accounts = [
       {
-        id: demoBankId,
+        id: demoSavingsId,
         type: 'bank',
-        name: '招商银行存钱卡',
+        role: 'savings',
+        name: '往期生活费专卡',
         note: '尾号 8848',
         initialBalance: 0,
         tx: [
@@ -1905,8 +2446,8 @@
             id: 'demo_ctx_1',
             type: 'rollover',
             cycleId: cyc1Id,
-            title: '第 1 期生活费结余转存',
-            note: '发¥3000 · 花¥2320.00 (20天)',
+            title: '第 1 期生活费结余归集',
+            note: '微信¥520 + 支付宝¥160 (20天)',
             amount: 680,
             date: fmtOffset(-6),
             time: '21:00',
@@ -1915,32 +2456,54 @@
         ]
       },
       {
+        id: demoWechatId,
+        type: 'wechat',
+        role: 'pocket',
+        name: '微信',
+        note: '生活费发放入口',
+        initialBalance: 0,
+        tx: [
+          { id: 'atx_init_' + cyc2Id, linkId: 'cyc_init_' + cyc2Id, linkedCycleId: cyc2Id, subtype: 'cycle_init', type: 'deposit', title: '第 2 期生活费发放', note: '', amount: 3000, date: fmtOffset(-5), time: '09:00', createdAt: 1 },
+          { id: 'demo_wx_1', linkId: 'demo_tr_ali', linkType: 'account_transfer', linkedCycleId: cyc2Id, peerAccountId: demoAlipayId, type: 'withdraw', title: '转出至 支付宝', note: '网购与水电缴费备用', amount: 500, date: fmtOffset(-3), time: '10:00', createdAt: 5 },
+          { id: 'demo_wx_2', linkId: 'demo_tr_bank', linkType: 'account_transfer', linkedCycleId: cyc2Id, peerAccountId: demoBankAId, type: 'withdraw', title: '转出至 招商银行A', note: '提现到银行卡购物（优惠手续费）', amount: 1000, date: fmtOffset(-2), time: '11:20', createdAt: 6 },
+          { id: 'demo_wx_2f', linkId: 'demo_tr_bank', linkType: 'account_transfer', subtype: 'transfer_fee', linkedCycleId: cyc2Id, peerAccountId: demoBankAId, type: 'withdraw', title: '提现手续费', note: '转至 招商银行A', amount: 0.4, date: fmtOffset(-2), time: '11:20', createdAt: 6.1 },
+          { id: 'demo_wx_3', linkId: 'demo_exp_1', linkedCycleId: cyc2Id, type: 'withdraw', title: '餐饮', note: '黄焖鸡米饭', amount: 35.5, date: fmtOffset(-2), time: '12:28', createdAt: 7 },
+          { id: 'demo_wx_4', linkId: 'demo_exp_4', linkedCycleId: cyc2Id, type: 'withdraw', title: '饮品', note: '美式咖啡', amount: 18, date: fmtOffset(0), time: '09:15', createdAt: 10 },
+          { id: 'demo_wx_5', linkId: 'demo_exp_5', linkedCycleId: cyc2Id, type: 'withdraw', title: '餐饮', note: '牛肉面', amount: 28, date: fmtOffset(0), time: '12:35', createdAt: 11 }
+        ]
+      },
+      {
         id: demoAlipayId,
         type: 'alipay',
+        role: 'pocket',
         name: '支付宝',
-        note: '余额宝',
-        initialBalance: 1000,
+        note: '',
+        initialBalance: 0,
         tx: [
-          {
-            id: 'demo_atx_1',
-            linkId: demoLinkId,
-            linkedCycleId: cyc2Id,
-            type: 'deposit',
-            title: '从 第 2 期生活费 转入',
-            note: '转到余额宝备用',
-            amount: 500,
-            date: fmtOffset(-1),
-            time: '18:30',
-            createdAt: 7
-          }
+          { id: 'demo_ali_1', linkId: 'demo_tr_ali', linkType: 'account_transfer', linkedCycleId: cyc2Id, peerAccountId: demoWechatId, type: 'deposit', title: '从 微信 转入', note: '网购与水电缴费备用', amount: 500, date: fmtOffset(-3), time: '10:00', createdAt: 5 },
+          { id: 'demo_ali_2', linkId: 'demo_exp_2', linkedCycleId: cyc2Id, type: 'withdraw', title: '日用', note: '纸巾洗衣液', amount: 89, date: fmtOffset(-1), time: '15:10', createdAt: 8 }
+        ]
+      },
+      {
+        id: demoBankAId,
+        type: 'bank',
+        role: 'pocket',
+        name: '招商银行A',
+        note: '网购消费卡',
+        initialBalance: 0,
+        tx: [
+          { id: 'demo_ba_1', linkId: 'demo_tr_bank', linkType: 'account_transfer', linkedCycleId: cyc2Id, peerAccountId: demoWechatId, type: 'deposit', title: '从 微信 转入', note: '提现到银行卡购物（优惠手续费）', amount: 1000, date: fmtOffset(-2), time: '11:20', createdAt: 6 },
+          { id: 'demo_ba_2', linkId: 'demo_exp_3', linkedCycleId: cyc2Id, type: 'withdraw', title: '购物', note: '球鞋', amount: 268, date: fmtOffset(-1), time: '18:30', createdAt: 9 }
         ]
       }
     ];
-    store.primaryCardId = demoBankId;
+    store.primaryCardId = demoSavingsId;
+    store.defaultReceiveAccountId = demoWechatId;
     ui.viewingCycleId = cyc2Id;
+    ui.selectedEntryAccountId = demoWechatId;
     saveStore();
     renderAll();
-    showToast('已生成示例数据（含联动转账）');
+    showToast('已生成示例数据（含多口袋调拨与手续费）');
   }
 
   function downloadBlob(filename, content, mimeType) {
@@ -1960,24 +2523,29 @@
       showToast('暂无数据可导出');
       return;
     }
-    const lines = ['账本板块,所属期数/账户,时间,类型,分类或标题,变动金额,变动后余额,备注'];
+    const lines = ['账本板块,所属期数/账户,时间,类型,分类或标题,变动金额,手续费,变动后余额,备注'];
     for (const c of store.cycles) {
       const balMap = computeRecordsWithRunningBalance(c);
       for (const r of c.records || []) {
         const cat = getCategoryInfo(r.type, r.categoryId, r.categoryName, r);
-        const tName = r.isTransfer ? '联动互转' : (r.type === 'expense' ? '支出' : '中途加钱');
-        const note = `"${(r.note || '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
+        const tName = r.type === 'transfer_internal'
+          ? '内部调拨'
+          : (r.type === 'transfer_to_savings' ? '提前存卡' : (r.isTransfer ? '专卡转入' : (r.type === 'expense' ? '支出' : '中途加钱')));
+        const acct = r.accountId ? getAccountById(r.accountId) : null;
+        const noteText = [acct ? `[${acct.name}]` : '', r.note || ''].filter(Boolean).join(' ');
+        const note = `"${noteText.replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
         const bal = balMap.get(r.id);
-        lines.push(['生活费明细', `"${c.title}"`, formatRecordDateTime(r), tName, `"${cat.name}"`, r.amount.toFixed(2), Number(bal).toFixed(2), note].join(','));
+        const fee = Math.max(0, Number(r.fee || 0));
+        lines.push(['生活费明细', `"${c.title}"`, formatRecordDateTime(r), tName, `"${cat.name}"`, r.amount.toFixed(2), fee.toFixed(2), Number(bal).toFixed(2), note].join(','));
       }
     }
     for (const acc of store.accounts) {
       const ledger = computeAccountLedger(acc.initialBalance || 0, acc.tx || []);
-      const role = acc.id === store.primaryCardId ? '生活费专卡' : '资产账户';
+      const role = acc.id === store.primaryCardId ? '往期生活费专卡' : (isPocketAccount(acc) ? '本期消费口袋' : '独立储蓄账户');
       for (const tx of ledger.chrono) {
-        const tName = tx.type === 'rollover' ? '结余转存' : (tx.linkId ? '联动互转' : (tx.type === 'deposit' ? '存入' : '取出'));
+        const tName = tx.type === 'rollover' ? '结余归集' : (tx.subtype === 'rollover_out' ? '结算转出' : (tx.subtype === 'transfer_fee' ? '提现手续费' : (tx.linkId ? '联动记录' : (tx.type === 'deposit' ? '存入' : '取出'))));
         const note = `"${(tx.note || '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
-        lines.push([role, `"${acc.name}"`, formatRecordDateTime(tx), tName, `"${tx.title}"`, tx.amount.toFixed(2), ledger.balMap.get(tx.id).toFixed(2), note].join(','));
+        lines.push([role, `"${acc.name}"`, formatRecordDateTime(tx), tName, `"${tx.title}"`, tx.amount.toFixed(2), '0.00', ledger.balMap.get(tx.id).toFixed(2), note].join(','));
       }
     }
     downloadBlob(`生活费与资产账户_${formatTodayStr()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8;');
@@ -1989,7 +2557,9 @@
       app: 'allowance-cycle-ledger',
       exportedAt: new Date().toISOString(),
       migratedUnifiedAccounts: true,
+      migratedPocketModel: true,
       primaryCardId: store.primaryCardId,
+      defaultReceiveAccountId: store.defaultReceiveAccountId,
       cycles: store.cycles,
       customCategories: store.customCategories,
       accounts: store.accounts
@@ -2048,7 +2618,9 @@
     el('deleteCycleBtn').addEventListener('click', () => {
       const cur = getViewingCycle();
       if (!cur) return;
-      if (!confirm(`确定删除「${cur.title}」及其中所有明细吗？（若有联动转账也会同步撤回）`)) return;
+      if (!confirm(`确定删除「${cur.title}」及其中所有明细吗？（对应口袋的发放与联动流水也会同步撤回）`)) return;
+      removeLinkedAccountTx('cyc_init_' + cur.id);
+      if (cur.settleLinkId) removeLinkedAccountTx(cur.settleLinkId);
       for (const r of cur.records || []) {
         if (r.linkId) removeLinkedAccountTx(r.linkId);
       }
@@ -2065,7 +2637,57 @@
     el('autoStartNextCheck').addEventListener('change', (e) => {
       el('nextCycleInlineFields').classList.toggle('hidden', !e.target.checked);
     });
+    el('toggleAllSweepBtn').addEventListener('click', () => {
+      const allChecked = ui.settleSweepItems.every((it) => it.checked);
+      for (const it of ui.settleSweepItems) it.checked = !allChecked;
+      renderSettleSweepList();
+      syncSettleSweepTotal();
+    });
+    el('settleSweepList').addEventListener('change', (e) => {
+      const chk = e.target.closest('[data-sweep-check]');
+      if (!chk) return;
+      const idx = Number(chk.dataset.sweepCheck);
+      if (ui.settleSweepItems[idx]) {
+        ui.settleSweepItems[idx].checked = chk.checked;
+        renderSettleSweepList();
+        syncSettleSweepTotal();
+      }
+    });
+    el('settleSweepList').addEventListener('input', (e) => {
+      const inp = e.target.closest('[data-sweep-amt]');
+      if (!inp) return;
+      const idx = Number(inp.dataset.sweepAmt);
+      if (ui.settleSweepItems[idx]) {
+        ui.settleSweepItems[idx].amount = inp.value;
+        syncSettleSweepTotal();
+      }
+    });
     el('confirmSettleBtn').addEventListener('click', confirmSettleCycle);
+
+    // 首页口袋余额胶囊：按当前期实际发放账户快捷发起内部调拨；点「⇄ 调拨」直接打开互转
+    el('pocketBalancesStrip').addEventListener('click', (e) => {
+      const curCycle = getViewingCycle();
+      const pockets = getPocketAccounts();
+      const curRecvId = (curCycle?.receiveAccountId && pockets.some((a) => a.id === curCycle.receiveAccountId))
+        ? curCycle.receiveAccountId
+        : (pockets[0]?.id || null);
+
+      const chip = e.target.closest('[data-quick-pocket]');
+      if (chip) {
+        const clickedId = chip.dataset.quickPocket;
+        if (clickedId === curRecvId) {
+          const other = pockets.find((a) => a.id !== curRecvId);
+          openEntryModal(null, { entryType: 'transfer', fromAccountId: curRecvId, toAccountId: other?.id || null });
+        } else {
+          openEntryModal(null, { entryType: 'transfer', fromAccountId: curRecvId, toAccountId: clickedId });
+        }
+        return;
+      }
+      if (e.target.closest('[data-quick-transfer]')) {
+        const other = pockets.find((a) => a.id !== curRecvId);
+        openEntryModal(null, { entryType: 'transfer', fromAccountId: curRecvId, toAccountId: other?.id || null });
+      }
+    });
 
     // 点击多彩光谱条色块或图例，轻提示展示该分类精确金额与占比
     const handleSpectrumTap = (e) => {
@@ -2122,29 +2744,13 @@
     });
     el('typeTransferBtn').addEventListener('click', () => {
       ui.entryType = 'transfer';
-      if (!getViewingCycle()) ui.transferDirection = 'account_to_account';
       syncEntryModalUI();
     });
 
-    el('dirToAccountBtn').addEventListener('click', () => {
-      if (!getViewingCycle()) {
-        showToast('请先开启一期生活费');
-        return;
-      }
-      ui.transferDirection = 'to_account';
-      syncEntryModalUI();
-    });
-    el('dirFromAccountBtn').addEventListener('click', () => {
-      if (!getViewingCycle()) {
-        showToast('请先开启一期生活费');
-        return;
-      }
-      ui.transferDirection = 'from_account';
-      syncEntryModalUI();
-    });
-    el('dirAcctToAcctBtn').addEventListener('click', () => {
-      if (ui.editingRecordId) return;
-      ui.transferDirection = 'account_to_account';
+    el('entryAccountPills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-entry-acct]');
+      if (!btn) return;
+      ui.selectedEntryAccountId = btn.dataset.entryAcct;
       syncEntryModalUI();
     });
 
@@ -2170,19 +2776,14 @@
       ui.transferToAccountId = tmp;
       syncEntryModalUI();
     });
-
-    el('transferAccountList').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-tr-acct]');
-      if (!btn) return;
-      ui.transferAccountId = btn.dataset.trAcct;
-      syncEntryModalUI();
+    el('transferFeeInput').addEventListener('input', () => {
+      updateAmountDisplay();
     });
 
     const openAddFromTransfer = () => {
       ui.returnToTransferAfterAccountAdd = true;
       openAccountModal(null, false);
     };
-    el('quickAddAcctFromTransfer').addEventListener('click', openAddFromTransfer);
     el('quickAddAcctFromPair').addEventListener('click', openAddFromTransfer);
 
     el('categoryGrid').addEventListener('click', (e) => {
@@ -2251,9 +2852,10 @@
       if (!rec) return;
 
       if (rec.linkId) {
-        const acct = getAccountById(rec.linkedAccountId);
-        const acctName = acct ? acct.name : '对应账户';
-        if (!confirm(`这是生活费与「${acctName}」的联动转账，删除后双方明细与前后余额将同步撤回重算，确定删除吗？`)) return;
+        const tip = rec.isTransfer
+          ? '这是一笔账户互转/调拨记录，删除后双方账户流水（含手续费）与前后余额将同步撤回重算，确定删除吗？'
+          : `确定删除这笔 ¥${rec.amount.toFixed(2)} 的记录吗？对应口袋流水与前后余额会自动同步重算。`;
+        if (!confirm(tip)) return;
         removeLinkedAccountTx(rec.linkId);
       } else {
         if (!confirm(`确定删除这笔 ¥${rec.amount.toFixed(2)} 的记录吗？删除后前后余额会自动重算对齐。`)) return;
@@ -2278,12 +2880,19 @@
     el('primaryPickerBody').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pick-primary]');
       if (!btn) return;
-      store.primaryCardId = btn.dataset.pickPrimary;
+      const picked = getAccountById(btn.dataset.pickPrimary);
+      if (!picked) return;
+      if (isPocketAccount(picked) && getPocketAccounts().length <= 1) {
+        showToast('请先保留至少 1 个消费口袋，再切换专卡');
+        return;
+      }
+      store.primaryCardId = picked.id;
+      picked.role = 'savings';
+      getDefaultReceiveAccount();
       saveStore();
       closePrimaryPicker();
-      renderSavingsCard();
-      const primary = getPrimaryAccount();
-      showToast(`已将「${primary.name}」设为生活费专卡`);
+      renderAll();
+      showToast(`已将「${picked.name}」设为往期生活费专卡`);
     });
 
     el('toggleMainCardTxBtn').addEventListener('click', () => {
@@ -2296,8 +2905,8 @@
     el('editPrimaryCardBtn').addEventListener('click', () => openAccountModal(getPrimaryAccount()));
     el('cardTransferBtn').addEventListener('click', () => {
       const primaryId = getPrimaryAccount().id;
-      const defaultDir = store.accounts.length >= 2 ? 'account_to_account' : 'to_account';
-      openEntryModal(null, { entryType: 'transfer', accountId: primaryId, fromAccountId: primaryId, direction: defaultDir });
+      const recvId = getDefaultReceiveAccount().id;
+      openEntryModal(null, { entryType: 'transfer', fromAccountId: primaryId, toAccountId: recvId });
     });
 
     // 账户存取款弹窗
@@ -2375,6 +2984,23 @@
       syncAccountTypeUI();
     });
 
+    el('accountRolePills').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-acct-role]');
+      if (!btn) return;
+      ui.selectedAccountRole = btn.dataset.acctRole;
+      if (ui.selectedAccountRole === 'pocket') {
+        el('setAsPrimaryCheck').checked = false;
+      }
+      syncAccountTypeUI();
+    });
+
+    el('setAsPrimaryCheck').addEventListener('change', (e) => {
+      if (e.target.checked) {
+        ui.selectedAccountRole = 'savings';
+        syncAccountTypeUI();
+      }
+    });
+
     el('deleteAccountBtn').addEventListener('click', () => {
       if (store.accounts.length <= 1) {
         showToast('至少需保留一个账户，可直接修改其名称和类型');
@@ -2382,43 +3008,58 @@
       }
       const acc = getAccountById(ui.editingAccountId);
       if (!acc) return;
+      if (isPocketAccount(acc) && getPocketAccounts().length <= 1) {
+        showToast('至少需保留 1 个本期消费口袋');
+        return;
+      }
       if (!confirm(`确定删除账户「${acc.name}」及其所有流水吗？`)) return;
       store.accounts = store.accounts.filter((a) => a.id !== acc.id);
       ui.expandedAccountIds.delete(acc.id);
       if (store.primaryCardId === acc.id) {
-        store.primaryCardId = store.accounts[0].id;
+        const fallbackSavings = getSavingsAccounts()[0] || store.accounts[0];
+        store.primaryCardId = fallbackSavings.id;
+        fallbackSavings.role = 'savings';
       }
+      getDefaultReceiveAccount();
       saveStore();
       el('accountModal').classList.add('hidden');
       renderAll();
       showToast('已删除账户');
     });
 
-    // 删除单条账户流水（含「生活费↔账户」与「账户↔账户」双向联动同步删除）
+    // 删除单条账户流水（含发放校验、结算归集联动、互转与消费双向同步撤回）
     const handleDeleteAccountTx = (accId, txId) => {
       const acc = getAccountById(accId);
       if (!acc) return;
       const tx = (acc.tx || []).find((t) => t.id === txId);
       if (!tx) return;
 
-      if (tx.linkId && tx.linkType === 'account_transfer') {
-        const peer = tx.peerAccountId ? getAccountById(tx.peerAccountId) : null;
-        const peerName = peer ? peer.name : '对方账户';
-        if (!confirm(`这是「${acc.name}」与「${peerName}」之间的联动互转，删除后双方流水与前后余额将同步撤回重算，确定删除吗？`)) return;
-        removeLinkedAccountTx(tx.linkId);
-      } else if (tx.linkId) {
-        if (!confirm('这是一笔与生活费联动的转账，删除后生活费与本账户双方的记录和余额会同步撤回重算，确定删除吗？')) return;
-        const affectedCycle = removeLinkedCycleRecord(tx.linkId);
-        acc.tx = (acc.tx || []).filter((t) => t.id !== txId);
-        if (affectedCycle) reconcileSettledCycleRollover(affectedCycle);
-      } else if (tx.type === 'rollover' && tx.cycleId) {
+      if (tx.subtype === 'cycle_init') {
+        showToast('这是生活费发放记录，请在首页点「编辑」修改或删除对应期数');
+        return;
+      }
+
+      if (tx.subtype === 'rollover_out' || (tx.type === 'rollover' && tx.cycleId)) {
         const linkedCycle = store.cycles.find((c) => c.id === tx.cycleId);
         const label = linkedCycle ? `「${linkedCycle.title}」的` : '';
-        if (!confirm(`这是${label}结余转存记录，删除后该期的“转入存卡”记录也会同步扣减并重算余额，确定删除吗？`)) return;
-        acc.tx = (acc.tx || []).filter((t) => t.id !== txId);
-        if (linkedCycle) {
-          linkedCycle.savedToCardAmount = Math.max(0, Math.round(((linkedCycle.savedToCardAmount || 0) - tx.amount) * 100) / 100);
+        if (!confirm(`这是${label}结余归集记录，删除后涉及的转出/转入流水会同步撤回并重算余额，确定删除吗？`)) return;
+        if (tx.linkId) {
+          removeLinkedAccountTx(tx.linkId);
+          if (linkedCycle) linkedCycle.savedToCardAmount = 0;
+        } else {
+          acc.tx = (acc.tx || []).filter((t) => t.id !== txId);
+          if (linkedCycle) {
+            linkedCycle.savedToCardAmount = Math.max(0, Math.round(((linkedCycle.savedToCardAmount || 0) - tx.amount) * 100) / 100);
+          }
         }
+      } else if (tx.linkId) {
+        const msg = tx.linkType === 'account_transfer'
+          ? '这是一笔账户间互转/调拨流水，删除后双方流水（含手续费）及对应明细将同步撤回重算，确定删除吗？'
+          : '这是一笔与生活费明细联动的消费/加钱记录，删除后明细和账户余额将同步撤回重算，确定删除吗？';
+        if (!confirm(msg)) return;
+        const affectedCycle = removeLinkedCycleRecord(tx.linkId);
+        removeLinkedAccountTx(tx.linkId);
+        if (affectedCycle) reconcileSettledCycleRollover(affectedCycle);
       } else {
         if (!confirm('确定删除这条流水吗？删除后前后余额会自动重算对齐。')) return;
         acc.tx = (acc.tx || []).filter((t) => t.id !== txId);
@@ -2436,7 +3077,7 @@
       handleDeleteAccountTx(accId, txId);
     });
 
-    el('extraAccountsList').addEventListener('click', (e) => {
+    const handleAccountListClick = (e) => {
       const adjBtn = e.target.closest('[data-acct-adjust]');
       if (adjBtn) {
         openCardAdjust(adjBtn.dataset.acctAdjust, adjBtn.dataset.acctId);
@@ -2445,18 +3086,34 @@
       const trBtn = e.target.closest('[data-acct-transfer]');
       if (trBtn) {
         const acctId = trBtn.dataset.acctTransfer;
-        const defaultDir = store.accounts.length >= 2 ? 'account_to_account' : 'to_account';
-        openEntryModal(null, { entryType: 'transfer', accountId: acctId, fromAccountId: acctId, direction: defaultDir });
+        openEntryModal(null, { entryType: 'transfer', fromAccountId: acctId });
+        return;
+      }
+      const pocketBtn = e.target.closest('[data-acct-pocket]');
+      if (pocketBtn) {
+        const acc = getAccountById(pocketBtn.dataset.acctPocket);
+        if (acc && acc.id !== store.primaryCardId) {
+          acc.role = 'pocket';
+          saveStore();
+          renderAll();
+          showToast(`已将「${acc.name}」转回本期消费口袋`);
+        }
         return;
       }
       const priBtn = e.target.closest('[data-acct-primary]');
       if (priBtn) {
         const acc = getAccountById(priBtn.dataset.acctPrimary);
         if (acc) {
+          if (isPocketAccount(acc) && getPocketAccounts().length <= 1) {
+            showToast('至少需保留 1 个本期消费口袋');
+            return;
+          }
           store.primaryCardId = acc.id;
+          acc.role = 'savings';
+          getDefaultReceiveAccount();
           saveStore();
-          renderSavingsCard();
-          showToast(`已将「${acc.name}」设为生活费专卡`);
+          renderAll();
+          showToast(`已将「${acc.name}」设为往期生活费专卡`);
         }
         return;
       }
@@ -2479,7 +3136,9 @@
         const [accId, txId] = delTxBtn.dataset.delAcctTx.split('|');
         handleDeleteAccountTx(accId, txId);
       }
-    });
+    };
+    el('pocketAccountsList').addEventListener('click', handleAccountListClick);
+    el('otherSavingsAccountsList').addEventListener('click', handleAccountListClick);
 
     el('cyclesCompareList').addEventListener('click', (e) => {
       const row = e.target.closest('[data-jump-cycle]');
@@ -2506,12 +3165,15 @@
           if (!Array.isArray(parsed.cycles)) throw new Error('Invalid');
           const restored = normalizeStoreData(parsed);
           store.migratedUnifiedAccounts = true;
+          store.migratedPocketModel = true;
           store.cycles = restored.cycles;
           store.cardTx = [];
           store.customCategories = restored.customCategories;
           store.accounts = restored.accounts;
           store.primaryCardId = restored.primaryCardId;
+          store.defaultReceiveAccountId = restored.defaultReceiveAccountId;
           ui.viewingCycleId = getInitialViewingCycleId();
+          ui.selectedEntryAccountId = getDefaultReceiveAccount().id;
           saveStore();
           renderAll();
           showToast('已恢复备份');
@@ -2545,9 +3207,15 @@
       store.cycles = [];
       store.cardTx = [];
       store.customCategories = { expense: [], topup: [] };
-      store.accounts = [createDefaultAccount([])];
+      store.accounts = [
+        createDefaultAccount([]),
+        createDefaultWechatAccount(),
+        createDefaultAlipayAccount()
+      ];
       store.primaryCardId = 'acc_default_main';
+      store.defaultReceiveAccountId = 'acc_default_wechat';
       ui.viewingCycleId = null;
+      ui.selectedEntryAccountId = 'acc_default_wechat';
       ui.expandedAccountIds.clear();
       saveStore();
       renderAll();
