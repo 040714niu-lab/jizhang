@@ -373,8 +373,18 @@
     return store.accounts.find((a) => a.id === id) || null;
   }
 
+  function makeId(prefix) {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
   function saveStore() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+      return true;
+    } catch {
+      showToast('本机存储空间不足或处于无痕模式，请先导出备份');
+      return false;
+    }
   }
 
   function formatMoney(num) {
@@ -425,16 +435,20 @@
   }
 
   function compareRecordsChrono(a, b) {
-    const dateCmp = (a.date || '').localeCompare(b.date || '');
-    if (dateCmp !== 0) return dateCmp;
-    const timeCmp = getRecordTimeStr(a).localeCompare(getRecordTimeStr(b));
-    if (timeCmp !== 0) return timeCmp;
+    const ad = a.date || '';
+    const bd = b.date || '';
+    if (ad !== bd) return ad < bd ? -1 : 1;
+    const at = getRecordTimeStr(a);
+    const bt = getRecordTimeStr(b);
+    if (at !== bt) return at < bt ? -1 : 1;
     return (a.createdAt || 0) - (b.createdAt || 0);
   }
 
   function diffDaysInclusive(startStr, endStr) {
-    const [y1, m1, d1] = startStr.split('-').map(Number);
-    const [y2, m2, d2] = endStr.split('-').map(Number);
+    if (!startStr || !endStr) return 1;
+    const [y1, m1, d1] = String(startStr).split('-').map(Number);
+    const [y2, m2, d2] = String(endStr).split('-').map(Number);
+    if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 1;
     const t1 = Date.UTC(y1, m1 - 1, d1);
     const t2 = Date.UTC(y2, m2 - 1, d2);
     return Math.max(1, Math.floor((t2 - t1) / 86400000) + 1);
@@ -442,7 +456,8 @@
 
   function shortDate(dateStr) {
     if (!dateStr) return '';
-    const parts = dateStr.split('-');
+    const parts = String(dateStr).split('-');
+    if (parts.length < 3) return String(dateStr);
     return `${Number(parts[1])}月${Number(parts[2])}日`;
   }
 
@@ -1058,7 +1073,7 @@
     el('mainCardTxToggleLabel').textContent = primaryExpanded ? '收起' : '展开';
     el('mainCardTxChevron').classList.toggle('open', primaryExpanded);
     el('mainCardTxCollapse').classList.toggle('hidden', !primaryExpanded);
-    el('cardHistoryList').innerHTML = renderTxListHtml(primary, primaryLedger, '卡余');
+    el('cardHistoryList').innerHTML = primaryExpanded ? renderTxListHtml(primary, primaryLedger, '卡余') : '';
 
     // 渲染消费口袋（微信 / 支付宝 / 银行卡 A/B/C）与其他独立储蓄账户
     const pockets = getPocketAccounts();
@@ -1108,7 +1123,7 @@
           </span>
         </button>
 
-        <div class="collapse-body ${isExpanded ? '' : 'hidden'}">${renderTxListHtml(acc, ledger, '余')}</div>
+        <div class="collapse-body ${isExpanded ? '' : 'hidden'}">${isExpanded ? renderTxListHtml(acc, ledger, '余') : ''}</div>
       </div>`;
     };
 
@@ -1277,7 +1292,9 @@
     renderHero();
     renderLedger();
     renderSavingsCard();
-    renderStats();
+    if (el('view-stats')?.classList.contains('active')) {
+      renderStats();
+    }
     renderSettings();
   }
 
@@ -2702,9 +2719,11 @@
     el('categorySpectrumBar').addEventListener('click', handleSpectrumTap);
     el('categorySpectrumLegend').addEventListener('click', handleSpectrumTap);
 
+    let searchTimer = null;
     el('searchInput').addEventListener('input', (e) => {
       ui.searchQuery = e.target.value;
-      renderLedger();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderLedger, 70);
     });
 
     el('ledgerSortBtn').addEventListener('click', () => {
@@ -2942,7 +2961,7 @@
       const acc = getAccountById(ui.cardAdjustTargetId) || getPrimaryAccount();
       if (!Array.isArray(acc.tx)) acc.tx = [];
       acc.tx.push({
-        id: 'ctx_' + Date.now(),
+        id: makeId('ctx'),
         type: ui.cardAdjustMode,
         cycleId: null,
         title: ui.cardAdjustMode === 'deposit' ? '手动存入' : '动用取出',
@@ -2954,7 +2973,7 @@
       });
       saveStore();
       el('cardAdjustModal').classList.add('hidden');
-      renderSavingsCard();
+      renderAll();
       showToast('余额已更新');
     });
 
@@ -3233,7 +3252,7 @@
     }
     el('closeInstallBanner').addEventListener('click', () => {
       el('iosInstallBanner').classList.add('hidden');
-      localStorage.setItem(BANNER_DISMISSED_KEY, '1');
+      try { localStorage.setItem(BANNER_DISMISSED_KEY, '1'); } catch {}
     });
   }
 
