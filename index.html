@@ -16,7 +16,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=22" />
+  <link rel="stylesheet" href="./styles.css?v=23" />
 </head>
 <body>
   <div class="app-shell">
@@ -209,7 +209,7 @@
 
         <button id="emptyAddAccountBtn" type="button" class="ios-card add-account-placeholder">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-          <span>添加银行卡 A/B/C、支付宝或微信</span>
+          <span>添加新账户</span>
         </button>
       </section>
 
@@ -291,7 +291,7 @@
           </button>
         </div>
 
-        <p class="ios-footnote">当前版本 v22 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+        <p class="ios-footnote">当前版本 v23 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
       </section>
     </main>
 
@@ -524,7 +524,7 @@
       <div class="ios-form-group">
         <label class="ios-field">
           <span>变动金额</span>
-          <input id="cardAdjustAmount" type="number" inputmode="decimal" placeholder="200" />
+          <input id="cardAdjustAmount" type="number" inputmode="decimal" placeholder="0" />
         </label>
         <label class="ios-field">
           <span>变动日期</span>
@@ -635,7 +635,7 @@
         </label>
         <label class="ios-field">
           <span>初始余额</span>
-          <input id="accountInitBalInput" type="number" inputmode="decimal" placeholder="0.00" />
+          <input id="accountInitBalInput" type="number" inputmode="decimal" placeholder="0" />
         </label>
         <label class="ios-field">
           <span>备注/尾号</span>
@@ -677,6 +677,6 @@
 
   <div id="toast" class="ios-toast hidden"></div>
 
-  <script src="./app.js?v=22"></script>
+  <script src="./app.js?v=23"></script>
 </body>
 </html>

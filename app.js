@@ -1415,7 +1415,7 @@
       ui.selectedAccountRole = isPrimary ? 'savings' : (account.role || 'pocket');
       el('accountModalTitle').textContent = '编辑账户';
       el('accountNameInput').value = account.name || '';
-      el('accountInitBalInput').value = String(account.initialBalance || 0);
+      el('accountInitBalInput').value = account.initialBalance ? String(account.initialBalance) : '';
       el('accountNoteInput').value = account.note || '';
       el('accountRoleWrap').classList.toggle('hidden', isPrimary);
       el('setAsPrimaryCheck').checked = isPrimary;
