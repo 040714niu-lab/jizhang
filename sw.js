@@ -1,4 +1,4 @@
-const CACHE_NAME = 'allowance-ledger-cache-v12';
+const CACHE_NAME = 'allowance-ledger-cache-v15';
 const ASSETS = [
   './',
   './index.html',

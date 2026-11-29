@@ -229,6 +229,44 @@
     return `${y}-${m}-${day}`;
   }
 
+  function formatTimeStr(d = new Date()) {
+    const h = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${h}:${min}`;
+  }
+
+  function getRecordTimeStr(rec) {
+    if (rec && typeof rec.time === 'string' && /^\d{2}:\d{2}$/.test(rec.time)) {
+      return rec.time;
+    }
+    if (rec && typeof rec.createdAt === 'number' && rec.createdAt >= 1e11) {
+      return formatTimeStr(new Date(rec.createdAt));
+    }
+    return '';
+  }
+
+  function formatChineseDate(dateStr) {
+    if (!dateStr) return '';
+    const parts = String(dateStr).split('-');
+    if (parts.length !== 3) return dateStr;
+    return `${Number(parts[0])}年${Number(parts[1])}月${Number(parts[2])}日`;
+  }
+
+  function formatRecordDateTime(rec) {
+    const dateStr = formatChineseDate(rec?.date || '');
+    const timeStr = getRecordTimeStr(rec);
+    if (dateStr && timeStr) return `${dateStr} ${timeStr}`;
+    return dateStr || timeStr;
+  }
+
+  function compareRecordsChrono(a, b) {
+    const dateCmp = (a.date || '').localeCompare(b.date || '');
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = getRecordTimeStr(a).localeCompare(getRecordTimeStr(b));
+    if (timeCmp !== 0) return timeCmp;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  }
+
   function diffDaysInclusive(startStr, endStr) {
     const [y1, m1, d1] = startStr.split('-').map(Number);
     const [y2, m2, d2] = endStr.split('-').map(Number);
@@ -294,11 +332,11 @@
     return store.cycles.find((c) => c.id === ui.viewingCycleId) || null;
   }
 
-  // 严格按日期 + 创建时间正序推算每笔变动后余额（保证删除退款或互转后前后连续一致）
+  // 严格按日期 + 时间 + 创建顺序正序推算每笔变动后余额（保证删除退款或互转后前后连续一致）
   function computeRecordsWithRunningBalance(cycle) {
     const chronological = (cycle.records || [])
       .slice()
-      .sort((a, b) => (a.date.localeCompare(b.date) || a.createdAt - b.createdAt));
+      .sort(compareRecordsChrono);
 
     let running = Math.round(Number(cycle.initialAmount || 0) * 100) / 100;
     const balanceMap = new Map();
@@ -326,11 +364,11 @@
     return { spent, topup, totalAvailable, remain, usedDays };
   }
 
-  // 账户流水同样严格按日期 + 创建时间正序推算每笔变动后余额
+  // 账户流水同样严格按日期 + 时间 + 创建顺序正序推算每笔变动后余额
   function computeAccountLedger(initialBal, txList) {
     const chrono = (txList || [])
       .slice()
-      .sort((a, b) => ((a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt));
+      .sort(compareRecordsChrono);
     let balance = Math.round(Number(initialBal || 0) * 100) / 100;
     const balMap = new Map();
     for (const tx of chrono) {
@@ -557,6 +595,8 @@
       return (
         cat.name.toLowerCase().includes(q) ||
         (r.note && r.note.toLowerCase().includes(q)) ||
+        (r.date && r.date.toLowerCase().includes(q)) ||
+        formatRecordDateTime(r).toLowerCase().includes(q) ||
         String(r.amount).includes(q)
       );
     });
@@ -573,22 +613,24 @@
 
     emptyEl.classList.add('hidden');
 
-    const renderRowHtml = (item, includeDatePrefix = false) => {
+    const renderRowHtml = (item) => {
       const cat = getCategoryInfo(item.type, item.categoryId, item.categoryName, item);
       const sign = item.type === 'expense' ? '-' : '+';
       const safeNote = escapeHtml(item.note || '');
       const balAfter = balanceMap.get(item.id);
       const iconSvg = getCategoryIconSvg(cat);
       const linkBadge = item.isTransfer ? '<span class="link-tag">联动</span>' : '';
-      const subParts = [];
-      if (includeDatePrefix) subParts.push(shortDate(item.date));
-      if (safeNote) subParts.push(safeNote);
-      const subHtml = subParts.length > 0 ? `<div class="item-sub">${subParts.join(' · ')}</div>` : '';
+      const dateTimeStr = formatRecordDateTime(item);
+      const dateTimeHtml = dateTimeStr ? `<span class="item-datetime tabular">${escapeHtml(dateTimeStr)}</span>` : '';
+      const subHtml = safeNote ? `<div class="item-sub">${safeNote}</div>` : '';
 
       return `<div class="ledger-item" data-id="${item.id}">
         <div class="cat-badge" style="background:${cat.color}1a;color:${cat.color}">${iconSvg}</div>
         <div class="item-mid">
-          <div class="item-title">${escapeHtml(cat.name)}${linkBadge}</div>
+          <div class="item-title">
+            <span class="item-title-name">${escapeHtml(cat.name)}${linkBadge}</span>
+            ${dateTimeHtml}
+          </div>
           ${subHtml}
         </div>
         <div class="item-right">
@@ -603,20 +645,20 @@
       const asc = ui.ledgerSort === 'amount_asc';
       const sorted = filtered.slice().sort((a, b) => {
         const diff = asc ? (a.amount - b.amount) : (b.amount - a.amount);
-        return diff !== 0 ? diff : (b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+        return diff !== 0 ? diff : compareRecordsChrono(b, a);
       });
       const title = asc ? '按金额从小到大' : '按金额从大到小';
       listEl.innerHTML = `<div class="ios-section-header">
         <span>${title} · 共 ${sorted.length} 笔</span>
         <button type="button" class="text-link-btn" data-reset-sort="1">恢复按时间</button>
-      </div><div class="day-card">${sorted.map((item) => renderRowHtml(item, true)).join('')}</div>`;
+      </div><div class="day-card">${sorted.map((item) => renderRowHtml(item)).join('')}</div>`;
       return;
     }
 
     // 默认按日期分组排序模式
     const records = filtered
       .slice()
-      .sort((a, b) => (b.date.localeCompare(a.date) || b.createdAt - a.createdAt));
+      .sort((a, b) => compareRecordsChrono(b, a));
 
     const groups = new Map();
     for (const r of records) {
@@ -649,7 +691,7 @@
       </div><div class="day-card">`;
 
       for (const item of items) {
-        html += renderRowHtml(item, false);
+        html += renderRowHtml(item);
       }
 
       html += `</div>`;
@@ -676,10 +718,16 @@
           displayTitle = isMinus ? `转出至 ${peer.name}` : `从 ${peer.name} 转入`;
         }
       }
+      const dateTimeStr = formatRecordDateTime(tx);
+      const dateTimeHtml = dateTimeStr ? `<span class="item-datetime tabular">${escapeHtml(dateTimeStr)}</span>` : '';
+      const noteHtml = tx.note ? `<span class="card-tx-note">${escapeHtml(tx.note)}</span>` : '';
       return `<div class="card-tx-row">
         <div class="item-mid">
-          <div class="item-title">${escapeHtml(displayTitle)}${linkBadge}</div>
-          <div class="item-sub">${tx.date}${tx.note ? ' · ' + escapeHtml(tx.note) : ''}<button class="card-tx-del" data-del-acct-tx="${acc.id}|${tx.id}">删除</button></div>
+          <div class="item-title">
+            <span class="item-title-name">${escapeHtml(displayTitle)}${linkBadge}</span>
+            ${dateTimeHtml}
+          </div>
+          <div class="card-tx-sub">${noteHtml}<button class="card-tx-del" data-del-acct-tx="${acc.id}|${tx.id}">删除</button></div>
         </div>
         <div class="item-right">
           <div class="item-amount ${isMinus ? 'minus' : 'plus'} tabular">${sign}${tx.amount.toFixed(2)}</div>
@@ -1322,6 +1370,7 @@
         note: `发¥${m.totalAvailable.toFixed(0)} · 花¥${m.spent.toFixed(2)} (${m.usedDays}天)`,
         amount: saveAmount,
         date: today,
+        time: formatTimeStr(),
         createdAt: Date.now()
       });
     }
@@ -1389,6 +1438,7 @@
       ui.expr = String(record.amount);
       el('noteInput').value = record.note || '';
       el('dateInput').value = record.date;
+      el('timeInput').value = getRecordTimeStr(record) || formatTimeStr();
       el('deleteEntryBtn').classList.remove('hidden');
       el('sheetRightSpacer').classList.add('hidden');
     } else {
@@ -1403,6 +1453,7 @@
       ui.expr = '';
       el('noteInput').value = '';
       el('dateInput').value = formatTodayStr();
+      el('timeInput').value = formatTimeStr();
       el('deleteEntryBtn').classList.add('hidden');
       el('sheetRightSpacer').classList.remove('hidden');
     }
@@ -1586,7 +1637,8 @@
   function handleKeypad(key) {
     if (key === 'today') {
       el('dateInput').value = formatTodayStr();
-      showToast('已设为今天');
+      el('timeInput').value = formatTimeStr();
+      showToast('已设为现在');
       return;
     }
     if (key === 'del') {
@@ -1633,6 +1685,7 @@
     }
 
     const dateVal = el('dateInput').value || formatTodayStr();
+    const rawTimeVal = el('timeInput').value;
     const noteVal = el('noteInput').value.trim();
 
     // 账户 ↔ 账户 之间互转（例如：存钱卡 → 微信零钱 / 支付宝）
@@ -1654,6 +1707,7 @@
 
       const linkId = 'alnk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
       const nowTs = Date.now();
+      const timeVal = rawTimeVal || formatTimeStr(new Date(nowTs));
       if (!Array.isArray(fromAcc.tx)) fromAcc.tx = [];
       if (!Array.isArray(toAcc.tx)) toAcc.tx = [];
 
@@ -1667,6 +1721,7 @@
         note: noteVal,
         amount,
         date: dateVal,
+        time: timeVal,
         createdAt: nowTs
       });
 
@@ -1680,6 +1735,7 @@
         note: noteVal,
         amount,
         date: dateVal,
+        time: timeVal,
         createdAt: nowTs
       });
 
@@ -1702,6 +1758,7 @@
       : -1;
     const oldRec = existingIdx !== -1 ? cycle.records[existingIdx] : null;
     const nowTs = oldRec ? oldRec.createdAt : Date.now();
+    const timeVal = rawTimeVal || (oldRec ? getRecordTimeStr(oldRec) : '') || formatTimeStr();
 
     // 若旧记录是联动互转，先清理旧的账户端联动记录
     if (oldRec?.linkId) {
@@ -1725,6 +1782,7 @@
         amount,
         note: noteVal,
         date: dateVal,
+        time: timeVal,
         createdAt: nowTs
       };
 
@@ -1741,6 +1799,7 @@
         note: noteVal,
         amount,
         date: dateVal,
+        time: timeVal,
         createdAt: nowTs
       });
 
@@ -1762,6 +1821,7 @@
       amount,
       note: noteVal,
       date: dateVal,
+      time: timeVal,
       createdAt: nowTs
     };
 
@@ -1805,10 +1865,10 @@
         savedToAccountId: demoBankId,
         savedToAccountName: '招商银行存钱卡',
         records: [
-          { id: 'd1', type: 'expense', categoryId: 'food', amount: 1120, note: '三餐汇总', date: fmtOffset(-15), createdAt: 1 },
-          { id: 'd2', type: 'expense', categoryId: 'shopping', amount: 560, note: '秋冬外套', date: fmtOffset(-12), createdAt: 2 },
-          { id: 'd3', type: 'expense', categoryId: 'daily', amount: 340, note: '超市采购', date: fmtOffset(-10), createdAt: 3 },
-          { id: 'd4', type: 'expense', categoryId: 'fun', amount: 300, note: '周末聚餐', date: fmtOffset(-8), createdAt: 4 }
+          { id: 'd1', type: 'expense', categoryId: 'food', amount: 1120, note: '三餐汇总', date: fmtOffset(-15), time: '12:15', createdAt: 1 },
+          { id: 'd2', type: 'expense', categoryId: 'shopping', amount: 560, note: '秋冬外套', date: fmtOffset(-12), time: '16:40', createdAt: 2 },
+          { id: 'd3', type: 'expense', categoryId: 'daily', amount: 340, note: '超市采购', date: fmtOffset(-10), time: '19:20', createdAt: 3 },
+          { id: 'd4', type: 'expense', categoryId: 'fun', amount: 300, note: '周末聚餐', date: fmtOffset(-8), time: '20:05', createdAt: 4 }
         ]
       },
       {
@@ -1820,15 +1880,15 @@
         settledDate: null,
         savedToCardAmount: 0,
         records: [
-          { id: 'd5', type: 'expense', categoryId: 'food', amount: 35.5, note: '黄焖鸡米饭', date: fmtOffset(-2), createdAt: 5 },
-          { id: 'd6', type: 'expense', categoryId: 'daily', amount: 89, note: '纸巾洗衣液', date: fmtOffset(-1), createdAt: 6 },
+          { id: 'd5', type: 'expense', categoryId: 'food', amount: 35.5, note: '黄焖鸡米饭', date: fmtOffset(-2), time: '12:28', createdAt: 5 },
+          { id: 'd6', type: 'expense', categoryId: 'daily', amount: 89, note: '纸巾洗衣液', date: fmtOffset(-1), time: '15:10', createdAt: 6 },
           {
             id: 'd7', linkId: demoLinkId, isTransfer: true, transferDirection: 'to_account', linkedAccountId: demoAlipayId,
             type: 'expense', categoryId: 'transfer_out', categoryName: '转出至 支付宝',
-            amount: 500, note: '转到余额宝备用', date: fmtOffset(-1), createdAt: 7
+            amount: 500, note: '转到余额宝备用', date: fmtOffset(-1), time: '18:30', createdAt: 7
           },
-          { id: 'd8', type: 'expense', categoryId: 'drink', amount: 18, note: '美式咖啡', date: fmtOffset(0), createdAt: 8 },
-          { id: 'd9', type: 'expense', categoryId: 'food', amount: 28, note: '牛肉面', date: fmtOffset(0), createdAt: 9 }
+          { id: 'd8', type: 'expense', categoryId: 'drink', amount: 18, note: '美式咖啡', date: fmtOffset(0), time: '09:15', createdAt: 8 },
+          { id: 'd9', type: 'expense', categoryId: 'food', amount: 28, note: '牛肉面', date: fmtOffset(0), time: '12:35', createdAt: 9 }
         ]
       }
     ];
@@ -1849,6 +1909,7 @@
             note: '发¥3000 · 花¥2320.00 (20天)',
             amount: 680,
             date: fmtOffset(-6),
+            time: '21:00',
             createdAt: 100
           }
         ]
@@ -1869,6 +1930,7 @@
             note: '转到余额宝备用',
             amount: 500,
             date: fmtOffset(-1),
+            time: '18:30',
             createdAt: 7
           }
         ]
@@ -1898,7 +1960,7 @@
       showToast('暂无数据可导出');
       return;
     }
-    const lines = ['账本板块,所属期数/账户,日期,类型,分类或标题,变动金额,变动后余额,备注'];
+    const lines = ['账本板块,所属期数/账户,时间,类型,分类或标题,变动金额,变动后余额,备注'];
     for (const c of store.cycles) {
       const balMap = computeRecordsWithRunningBalance(c);
       for (const r of c.records || []) {
@@ -1906,7 +1968,7 @@
         const tName = r.isTransfer ? '联动互转' : (r.type === 'expense' ? '支出' : '中途加钱');
         const note = `"${(r.note || '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
         const bal = balMap.get(r.id);
-        lines.push(['生活费明细', `"${c.title}"`, r.date, tName, `"${cat.name}"`, r.amount.toFixed(2), Number(bal).toFixed(2), note].join(','));
+        lines.push(['生活费明细', `"${c.title}"`, formatRecordDateTime(r), tName, `"${cat.name}"`, r.amount.toFixed(2), Number(bal).toFixed(2), note].join(','));
       }
     }
     for (const acc of store.accounts) {
@@ -1915,7 +1977,7 @@
       for (const tx of ledger.chrono) {
         const tName = tx.type === 'rollover' ? '结余转存' : (tx.linkId ? '联动互转' : (tx.type === 'deposit' ? '存入' : '取出'));
         const note = `"${(tx.note || '').replace(/[\r\n]+/g, ' ').replace(/"/g, '""')}"`;
-        lines.push([role, `"${acc.name}"`, tx.date, tName, `"${tx.title}"`, tx.amount.toFixed(2), ledger.balMap.get(tx.id).toFixed(2), note].join(','));
+        lines.push([role, `"${acc.name}"`, formatRecordDateTime(tx), tName, `"${tx.title}"`, tx.amount.toFixed(2), ledger.balMap.get(tx.id).toFixed(2), note].join(','));
       }
     }
     downloadBlob(`生活费与资产账户_${formatTodayStr()}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8;');
@@ -2246,6 +2308,8 @@
       el('cardAdjustTitle').textContent = mode === 'deposit' ? `存入 · ${acc.name}` : `取出 · ${acc.name}`;
       el('cardAdjustSubtitle').textContent = `同步「${acc.name}」的实际余额变动`;
       el('cardAdjustAmount').value = '';
+      el('cardAdjustDate').value = formatTodayStr();
+      el('cardAdjustTime').value = formatTimeStr();
       el('cardAdjustNote').value = '';
       el('cardAdjustModal').classList.remove('hidden');
     };
@@ -2259,6 +2323,8 @@
         showToast('请输入大于 0 的金额');
         return;
       }
+      const dateVal = el('cardAdjustDate').value || formatTodayStr();
+      const timeVal = el('cardAdjustTime').value || formatTimeStr();
       const note = el('cardAdjustNote').value.trim();
       const acc = getAccountById(ui.cardAdjustTargetId) || getPrimaryAccount();
       if (!Array.isArray(acc.tx)) acc.tx = [];
@@ -2269,7 +2335,8 @@
         title: ui.cardAdjustMode === 'deposit' ? '手动存入' : '动用取出',
         note,
         amount: amt,
-        date: formatTodayStr(),
+        date: dateVal,
+        time: timeVal,
         createdAt: Date.now()
       });
       saveStore();

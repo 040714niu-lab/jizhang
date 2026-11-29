@@ -368,8 +368,8 @@
         <div class="entry-left">
           <input id="noteInput" type="text" maxlength="40" placeholder="添加备注（选填）" />
           <div class="entry-date-inline">
-            <span>日期</span>
-            <input id="dateInput" type="date" class="inline-date-picker" />
+            <input id="dateInput" type="date" class="inline-date-picker" aria-label="日期" />
+            <input id="timeInput" type="time" class="inline-date-picker inline-time-picker" aria-label="时间" />
           </div>
         </div>
         <div class="entry-amount-box">
@@ -499,6 +499,14 @@
         <label class="ios-field">
           <span>变动金额</span>
           <input id="cardAdjustAmount" type="number" inputmode="decimal" placeholder="200" />
+        </label>
+        <label class="ios-field">
+          <span>变动日期</span>
+          <input id="cardAdjustDate" type="date" />
+        </label>
+        <label class="ios-field">
+          <span>变动时间</span>
+          <input id="cardAdjustTime" type="time" />
         </label>
         <label class="ios-field">
           <span>备注说明</span>
