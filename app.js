@@ -1,6 +1,8 @@
 (() => {
+  const APP_VERSION = 'v29';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
+  let manualUpdatePending = false;
 
   // 极简 SF-Symbol 风格线条图标
   const ICONS = {
@@ -3213,22 +3215,44 @@
         showToast('当前处于离线状态，联网后再检查更新');
         return;
       }
-      showToast('正在检查并更新缓存...');
+      showToast('正在检查新版本...');
       try {
+        const res = await fetch('./sw.js?_chk=' + Date.now(), { cache: 'no-cache' });
+        if (!res || !res.ok) throw new Error('network');
+        const remoteSwText = await res.text();
+        const match = remoteSwText.match(/allowance-ledger-cache-(v\d+)/);
+        const remoteVer = match ? match[1] : null;
+
+        if (remoteVer && remoteVer === APP_VERSION) {
+          if ('serviceWorker' in navigator) {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (!reg) {
+              await navigator.serviceWorker.register('./sw.js').catch(() => {});
+            } else if (navigator.serviceWorker.controller) {
+              navigator.serviceWorker.controller.postMessage({ type: 'REFRESH_CACHE' });
+            }
+          }
+          showToast(`当前已是最新版本（${APP_VERSION}）`);
+          return;
+        }
+
+        manualUpdatePending = true;
+        showToast(remoteVer ? `发现新版本 ${remoteVer}，正在更新...` : '发现新版本，正在更新...');
         if ('serviceWorker' in navigator) {
-          const regs = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(regs.map((r) => r.update().catch(() => {})));
-          // 通知当前激活的 SW 重填最新离线缓存（绝不清空后留空）
-          if (navigator.serviceWorker.controller) {
-            navigator.serviceWorker.controller.postMessage({ type: 'REFRESH_CACHE' });
+          const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => null);
+          if (reg) {
+            await reg.update().catch(() => {});
+            await navigator.serviceWorker.register('./sw.js').catch(() => {});
           }
         }
-      } catch {}
-      setTimeout(() => {
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.set('_t', String(Date.now()));
-        window.location.replace(cleanUrl.toString());
-      }, 350);
+        setTimeout(() => {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.set('_t', String(Date.now()));
+          window.location.replace(cleanUrl.toString());
+        }, 1200);
+      } catch {
+        showToast('检查更新失败，请确认网络畅通后重试');
+      }
     });
 
     el('clearAllBtn').addEventListener('click', () => {
@@ -3274,14 +3298,16 @@
   if ('serviceWorker' in navigator) {
     let swRefreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (swRefreshing) return;
+      // 仅在用户主动点「检查更新」时自动刷新，平时绝不中途打断记账
+      if (!manualUpdatePending || swRefreshing) return;
       swRefreshing = true;
       window.location.reload();
     });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
-        .then((reg) => reg.update().catch(() => {}))
-        .catch(() => {});
+      // 新手机首次访问（尚未被 SW 接管）自动安装本地离线缓存；已安装手机平时启动不再主动联网查更新
+      if (!navigator.serviceWorker.controller) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
     });
   }
 

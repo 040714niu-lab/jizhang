@@ -1,11 +1,11 @@
-const CACHE_NAME = 'allowance-ledger-cache-v27';
+const CACHE_NAME = 'allowance-ledger-cache-v29';
 const INDEX_URL = new URL('./index.html', self.location.href).href;
 const ROOT_URL = new URL('./', self.location.href).href;
 
 const ASSETS = [
   INDEX_URL,
-  new URL('./styles.css?v=27', self.location.href).href,
-  new URL('./app.js?v=27', self.location.href).href,
+  new URL('./styles.css?v=29', self.location.href).href,
+  new URL('./app.js?v=29', self.location.href).href,
   new URL('./manifest.json', self.location.href).href,
   new URL('./icons/apple-touch-icon.png', self.location.href).href,
   new URL('./icons/icon-192.png', self.location.href).href,
@@ -74,6 +74,12 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const reqUrl = new URL(event.request.url);
   if (reqUrl.origin !== self.location.origin) return;
+
+  // 手动检查更新请求（带 _chk 或请求 sw.js 本身）直连网络且不进缓存
+  if (reqUrl.searchParams.has('_chk') || reqUrl.pathname.endsWith('/sw.js')) {
+    event.respondWith(fetch(event.request.url, { cache: 'no-cache' }));
+    return;
+  }
 
   // 页面导航请求（点桌面图标、刷新主页）：优先读本地 index.html 秒开，支持离线与任意查询参数
   if (event.request.mode === 'navigate') {
