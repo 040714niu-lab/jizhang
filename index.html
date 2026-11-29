@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>生活费记账</title>
+  <meta name="description" content="按生活费周期记账，到期结余一键转入专门存钱卡" />
+
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="生活费记账" />
+  <meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#080a0f" media="(prefers-color-scheme: dark)" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- iOS 26 极简通透顶栏 -->
+    <header class="ios-navbar">
+      <div class="navbar-inner">
+        <div class="navbar-left">
+          <h1 class="navbar-title">生活费</h1>
+          <div id="cycleSwitcher" class="cycle-stepper hidden">
+            <button id="prevCycleBtn" class="stepper-btn" aria-label="上一期">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button id="openCyclePickerBtn" class="stepper-trigger" aria-label="选择期数">
+              <span id="currentCycleLabel" class="stepper-label">第 1 期</span>
+              <svg class="stepper-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <button id="nextCycleBtn" class="stepper-btn" aria-label="下一期">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+            </button>
+          </div>
+        </div>
+        <button id="newCycleQuickBtn" class="navbar-action-btn">新期</button>
+      </div>
+    </header>
+
+    <!-- iPhone 添加到主屏幕轻提示 -->
+    <div id="iosInstallBanner" class="install-banner hidden">
+      <span class="install-banner-text">点 Safari 底部「分享」→「添加到主屏幕」，即可作为全屏 App 使用</span>
+      <button id="closeInstallBanner" class="banner-close" aria-label="关闭">✕</button>
+    </div>
+
+    <main class="app-main">
+      <!-- Tab 1: 明细 -->
+      <section id="view-ledger" class="tab-view active">
+        <!-- 状态 A：未开启任何一期 -->
+        <div id="noCycleHero" class="ios-card empty-hero hidden">
+          <div class="empty-hero-title">开启第 1 期生活费</div>
+          <div class="empty-hero-desc">按实际发放周期记账，到期没花完一键存入专卡</div>
+          <button id="startFirstCycleBtn" class="ios-btn primary full">发放新一期生活费</button>
+        </div>
+
+        <!-- 状态 B：Apple Card 陶瓷白主卡片 + 多彩消费占比光谱条 -->
+        <div id="activeCycleHero" class="ios-card hero-card hidden">
+          <div class="hero-top-meta">
+            <span id="remainTitleLabel" class="hero-caption">剩余生活费</span>
+            <div class="hero-meta-right">
+              <span id="cycleDateRange" class="meta-text">11月27日发放 · 第 1 天</span>
+              <span id="cycleStatusPill" class="status-pill active">进行中</span>
+            </div>
+          </div>
+
+          <div id="cycleRemainAmount" class="hero-amount tabular">¥0.00</div>
+
+          <!-- Apple Card 风格多彩消费分类占比条 + 百分比图例 -->
+          <div class="spectrum-block">
+            <div id="categorySpectrumBar" class="spectrum-bar"></div>
+            <div id="categorySpectrumLegend" class="spectrum-legend"></div>
+          </div>
+
+          <div class="hero-metrics-grid">
+            <div class="hero-metric">
+              <span class="metric-caption">发放</span>
+              <span id="cycleInitialAmount" class="metric-val tabular">¥0.00</span>
+            </div>
+            <div class="hero-metric">
+              <span class="metric-caption">已花</span>
+              <span id="cycleSpentAmount" class="metric-val tabular">¥0.00</span>
+            </div>
+            <div class="hero-metric">
+              <span id="thirdMetricLabel" class="metric-caption">加钱</span>
+              <span id="thirdMetricValue" class="metric-val tabular">¥0.00</span>
+            </div>
+          </div>
+
+          <div class="hero-pill-actions" id="activeCycleActions">
+            <button id="editCycleBtn" class="ios-btn neutral pill flex1">编辑</button>
+            <button id="openSettleModalBtn" class="ios-btn primary pill flex1">结算存卡</button>
+          </div>
+
+          <div id="settledCycleBanner" class="settled-bar hidden">
+            <span id="settledSummaryText">已结余存入专卡 ¥0.00</span>
+            <button id="backToLatestBtn" class="text-link-btn">回到最新期</button>
+          </div>
+        </div>
+
+        <!-- 紧凑搜索栏 + 金额排序切换 -->
+        <div class="ledger-tools-row">
+          <div class="ios-search-bar">
+            <svg class="search-svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="searchInput" type="search" placeholder="搜索分类、备注或金额" autocomplete="off" />
+          </div>
+          <button id="ledgerSortBtn" type="button" class="sort-pill-btn" aria-label="切换排序方式">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
+            <span id="ledgerSortLabel">按时间</span>
+          </button>
+        </div>
+
+        <!-- 按天分组的 iOS 账单列表 -->
+        <div id="ledgerList" class="ledger-list"></div>
+
+        <div id="emptyLedgerState" class="empty-state hidden">
+          <div id="emptyLedgerTitle" class="empty-title">暂无账单记录</div>
+          <div id="emptyLedgerDesc" class="empty-desc">点击底部「＋」记一笔，或先生成示例数据预览</div>
+          <button id="loadDemoBtn" class="ios-btn tinted sm">生成示例数据</button>
+        </div>
+      </section>
+
+      <!-- Tab 2: 存钱卡与多账户 -->
+      <section id="view-card" class="tab-view">
+        <!-- 多账户总资产汇总条 -->
+        <div id="totalAssetsStrip" class="ios-card assets-summary-strip hidden">
+          <div>
+            <div class="metric-caption">全部账户总资产</div>
+            <div id="allAccountsTotal" class="assets-total-num tabular">¥0.00</div>
+          </div>
+          <span id="allAccountsCount" class="card-badge">共 1 个账户</span>
+        </div>
+
+        <!-- 当前选中的「生活费专卡」主卡片 -->
+        <div class="ios-card savings-card">
+          <div class="savings-top">
+            <div class="primary-card-head">
+              <div id="primaryCardIcon" class="acct-icon-badge"></div>
+              <div>
+                <div class="primary-name-row">
+                  <span id="primaryCardName" class="acct-name">生活费存钱卡</span>
+                  <span id="primaryCardSub" class="acct-sub-inline"></span>
+                </div>
+                <div id="cardTotalBalance" class="hero-amount tabular">¥0.00</div>
+              </div>
+            </div>
+            <button id="openPrimaryPickerBtn" type="button" class="primary-switch-pill">
+              <span>专卡 · 更换</span>
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+          </div>
+
+          <div class="hero-metrics-grid two-col">
+            <div class="hero-metric">
+              <span class="metric-caption">累计存卡期数</span>
+              <span id="cardRolloverCount" class="metric-val tabular">0 期</span>
+            </div>
+            <div class="hero-metric">
+              <span class="metric-caption">平均每期结余</span>
+              <span id="cardAvgSaved" class="metric-val tabular">¥0.00</span>
+            </div>
+          </div>
+
+          <div class="savings-actions">
+            <button id="cardDepositBtn" class="ios-btn tinted sm flex1">存入</button>
+            <button id="cardWithdrawBtn" class="ios-btn neutral sm flex1">取出</button>
+            <button id="cardTransferBtn" class="ios-btn neutral sm flex1">互转</button>
+            <button id="editPrimaryCardBtn" class="ios-btn neutral sm">编辑</button>
+          </div>
+
+          <!-- 可折叠流水开关 -->
+          <button id="toggleMainCardTxBtn" type="button" class="collapse-trigger">
+            <span class="collapse-left">
+              <span>账户流水</span>
+              <span id="mainCardTxCount" class="collapse-count tabular">0 笔</span>
+            </span>
+            <span class="collapse-right">
+              <span id="mainCardTxToggleLabel">展开</span>
+              <svg id="mainCardTxChevron" class="collapse-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
+          </button>
+
+          <div id="mainCardTxCollapse" class="collapse-body hidden">
+            <div id="cardHistoryList"></div>
+          </div>
+        </div>
+
+        <!-- 其他账户：银行卡 / 支付宝 / 微信 -->
+        <div class="ios-section-header">
+          <span>其他银行卡 / 支付宝 / 微信</span>
+          <button id="openAddAccountBtn" type="button" class="text-link-btn">＋ 添加账户</button>
+        </div>
+
+        <div id="extraAccountsList"></div>
+
+        <button id="emptyAddAccountBtn" type="button" class="ios-card add-account-placeholder">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>添加其他银行卡、支付宝或微信</span>
+        </button>
+      </section>
+
+      <!-- Tab 3: 统计 -->
+      <section id="view-stats" class="tab-view">
+        <div class="ios-section-header">
+          <span>分类占比</span>
+          <span id="statsCycleTag">当前期</span>
+        </div>
+        <div class="ios-card stats-card">
+          <div class="donut-row">
+            <div class="donut-wrap">
+              <canvas id="donutCanvas" width="136" height="136"></canvas>
+              <div class="donut-center">
+                <span class="donut-sub">共花</span>
+                <strong id="donutTotalLabel" class="donut-amount tabular">¥0.00</strong>
+              </div>
+            </div>
+            <div id="donutQuickSummary" class="donut-side-meta"></div>
+          </div>
+          <div id="categoryRankList" class="rank-list"></div>
+        </div>
+
+        <div class="ios-section-header">
+          <span>历期花费与存卡记录</span>
+          <span>按期汇总</span>
+        </div>
+        <div id="cyclesCompareList" class="ios-card list-card"></div>
+      </section>
+
+      <!-- Tab 4: 我的 -->
+      <section id="view-settings" class="tab-view">
+        <div class="ios-card overview-strip">
+          <div class="overview-cell">
+            <div id="statCycleCount" class="overview-num tabular">0</div>
+            <div class="metric-caption">生活费期数</div>
+          </div>
+          <div class="overview-sep"></div>
+          <div class="overview-cell">
+            <div id="statRecordCount" class="overview-num tabular">0</div>
+            <div class="metric-caption">累计记账笔数</div>
+          </div>
+        </div>
+
+        <div class="ios-section-header"><span>账本与数据</span></div>
+        <div class="ios-card list-card">
+          <button id="startNewCycleFromSettings" class="ios-row-btn">
+            <span>开启新一期生活费</span>
+            <span class="chevron">›</span>
+          </button>
+          <button id="exportCsvBtn" class="ios-row-btn">
+            <span>导出 Excel 表格 (.csv)</span>
+            <span class="chevron">›</span>
+          </button>
+          <button id="exportJsonBtn" class="ios-row-btn">
+            <span>备份全部数据 (.json)</span>
+            <span class="chevron">›</span>
+          </button>
+          <button id="importJsonBtn" class="ios-row-btn">
+            <span>从备份文件恢复</span>
+            <span class="chevron">›</span>
+          </button>
+          <input id="importFileInput" type="file" accept=".json,application/json" class="hidden" />
+        </div>
+
+        <div class="ios-section-header"><span>其他</span></div>
+        <div class="ios-card list-card">
+          <button id="seedDemoBtn" class="ios-row-btn">
+            <span>加载示例数据</span>
+            <span class="chevron">›</span>
+          </button>
+          <button id="clearAllBtn" class="ios-row-btn danger-text">
+            <span>清空所有本地数据</span>
+            <span class="chevron">›</span>
+          </button>
+        </div>
+
+        <p class="ios-footnote">所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+      </section>
+    </main>
+
+    <!-- iOS 26 液态玻璃悬浮底栏 + 独立悬浮圆形「＋」键 -->
+    <nav class="ios-tabbar">
+      <div class="liquid-pill-dock">
+        <button class="tab-btn active" data-target="view-ledger">
+          <span>明细</span>
+        </button>
+        <button class="tab-btn" data-target="view-card">
+          <span>存卡</span>
+        </button>
+        <button class="tab-btn" data-target="view-stats">
+          <span>统计</span>
+        </button>
+        <button class="tab-btn" data-target="view-settings">
+          <span>设置</span>
+        </button>
+      </div>
+
+      <button id="openAddModalBtn" class="tab-add-btn liquid-fab" aria-label="记一笔">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 记一笔 / 编辑账单 iOS 底部抽屉 -->
+  <div id="entryModal" class="modal-overlay hidden">
+    <div id="modalBackdrop" class="modal-backdrop"></div>
+    <div class="ios-sheet">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-header">
+        <button id="closeModalBtn" class="sheet-link-btn">取消</button>
+        <div class="ios-segmented">
+          <button id="typeExpenseBtn" class="seg-item active">支出</button>
+          <button id="typeTopupBtn" class="seg-item">加钱</button>
+          <button id="typeTransferBtn" class="seg-item">互转</button>
+        </div>
+        <button id="deleteEntryBtn" class="sheet-link-btn danger-text hidden">删除</button>
+        <span id="sheetRightSpacer" class="sheet-spacer"></span>
+      </div>
+
+      <div id="categoryGrid" class="category-grid"></div>
+
+      <!-- 互转面板：生活费 ↔ 账户 & 账户 ↔ 账户 -->
+      <div id="transferPanel" class="transfer-panel hidden">
+        <div class="transfer-dir-row three-col">
+          <button type="button" id="dirToAccountBtn" class="dir-pill active">生活费→账户</button>
+          <button type="button" id="dirFromAccountBtn" class="dir-pill">账户→生活费</button>
+          <button type="button" id="dirAcctToAcctBtn" class="dir-pill">账户互转</button>
+        </div>
+
+        <!-- 生活费 ↔ 单账户选择 -->
+        <div id="transferSingleWrap">
+          <div class="transfer-acct-header">
+            <span id="transferAcctLabel">转入到哪个账户</span>
+            <button type="button" id="quickAddAcctFromTransfer" class="text-link-btn">＋ 添加卡/支付宝/微信</button>
+          </div>
+          <div id="transferAccountList" class="transfer-acct-grid"></div>
+        </div>
+
+        <!-- 账户 ↔ 账户（卡/支付宝/微信之间互转） -->
+        <div id="transferPairWrap" class="hidden">
+          <div class="transfer-acct-header">
+            <span>选择转出与转入账户（双方同步入账）</span>
+            <button type="button" id="quickAddAcctFromPair" class="text-link-btn">＋ 添加账户</button>
+          </div>
+          <div id="transferPairControls" class="transfer-pair-box">
+            <div class="pair-select-card">
+              <span class="pair-caption">转出账户</span>
+              <select id="transferFromSelect" class="pair-select"></select>
+              <span id="transferFromBal" class="pair-bal tabular">余 ¥0.00</span>
+            </div>
+            <button type="button" id="swapTransferPairBtn" class="pair-swap-btn" aria-label="对调转出与转入">⇄</button>
+            <div class="pair-select-card">
+              <span class="pair-caption">转入账户</span>
+              <select id="transferToSelect" class="pair-select"></select>
+              <span id="transferToBal" class="pair-bal tabular">余 ¥0.00</span>
+            </div>
+          </div>
+          <div id="transferNeedMoreHint" class="pair-empty-hint hidden">
+            目前只有 1 个账户，请先点右上角「＋ 添加账户」添加微信、支付宝或其他银行卡后再互转
+          </div>
+        </div>
+      </div>
+
+      <div class="entry-input-card">
+        <div class="entry-left">
+          <input id="noteInput" type="text" maxlength="40" placeholder="添加备注（选填）" />
+          <div class="entry-date-inline">
+            <span>日期</span>
+            <input id="dateInput" type="date" class="inline-date-picker" />
+          </div>
+        </div>
+        <div class="entry-amount-box">
+          <div id="exprPreview" class="expr-preview tabular"></div>
+          <div id="amountDisplay" class="amount-display tabular">¥0</div>
+          <div id="afterBalanceHint" class="after-balance-hint tabular">余 ¥0.00</div>
+        </div>
+      </div>
+
+      <div id="keypadGrid" class="ios-keypad">
+        <button type="button" class="key-btn" data-key="7">7</button>
+        <button type="button" class="key-btn" data-key="8">8</button>
+        <button type="button" class="key-btn" data-key="9">9</button>
+        <button type="button" class="key-btn fn" data-key="today">今天</button>
+
+        <button type="button" class="key-btn" data-key="4">4</button>
+        <button type="button" class="key-btn" data-key="5">5</button>
+        <button type="button" class="key-btn" data-key="6">6</button>
+        <button type="button" class="key-btn op" data-key="+">＋</button>
+
+        <button type="button" class="key-btn" data-key="1">1</button>
+        <button type="button" class="key-btn" data-key="2">2</button>
+        <button type="button" class="key-btn" data-key="3">3</button>
+        <button type="button" class="key-btn op" data-key="-">－</button>
+
+        <button type="button" class="key-btn" data-key=".">.</button>
+        <button type="button" class="key-btn" data-key="0">0</button>
+        <button type="button" class="key-btn fn" data-key="del">⌫</button>
+        <button type="button" id="submitKeyBtn" class="key-btn submit" data-key="ok">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：开启 / 编辑生活费周期（无预计天数） -->
+  <div id="cycleSetupModal" class="dialog-overlay hidden">
+    <div class="ios-dialog">
+      <div class="dialog-head">
+        <h3 id="cycleModalTitle">开启新一期生活费</h3>
+        <p id="cycleModalSubtitle" class="dialog-sub">输入本次发放的生活费金额与发放日期</p>
+      </div>
+
+      <div class="ios-form-group">
+        <label class="ios-field">
+          <span>发放金额</span>
+          <input id="cycleAmountInput" type="number" inputmode="decimal" placeholder="3000" />
+        </label>
+        <label class="ios-field">
+          <span>发放日期</span>
+          <input id="cycleStartInput" type="date" />
+        </label>
+        <label class="ios-field">
+          <span>期数名称</span>
+          <input id="cycleTitleInput" type="text" maxlength="20" placeholder="第 1 期生活费" />
+        </label>
+      </div>
+
+      <div class="dialog-btn-row">
+        <button id="cancelCycleModalBtn" class="ios-btn neutral flex1">取消</button>
+        <button id="saveCycleModalBtn" class="ios-btn primary flex1">开启</button>
+      </div>
+      <button id="deleteCycleBtn" class="danger-link-btn hidden">删除本期及明细</button>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：结算本期生活费 & 结余转存专卡 -->
+  <div id="settleModal" class="dialog-overlay hidden">
+    <div class="ios-dialog">
+      <div class="dialog-head">
+        <h3>结算本期生活费</h3>
+        <p id="settleSummaryLine" class="dialog-sub">第 1 期 · 共使用 1 天</p>
+      </div>
+
+      <div class="ios-recap-card">
+        <div class="recap-line">
+          <span>本期总额（含加钱）</span>
+          <strong id="settleTotalText" class="tabular">¥3,000.00</strong>
+        </div>
+        <div class="recap-line">
+          <span>本期共花费</span>
+          <strong id="settleSpentText" class="tabular">¥0.00</strong>
+        </div>
+        <div class="recap-line total">
+          <span>本期结余</span>
+          <strong id="settleRemainText" class="tabular">¥3,000.00</strong>
+        </div>
+      </div>
+
+      <div class="ios-form-group">
+        <label class="ios-field">
+          <span>转入金额</span>
+          <input id="settleSaveCardInput" type="number" inputmode="decimal" placeholder="0.00" />
+        </label>
+        <label id="settleTargetField" class="ios-field hidden">
+          <span>转入账户</span>
+          <select id="settleAccountSelect" class="ios-select"></select>
+        </label>
+      </div>
+
+      <label class="ios-switch-row">
+        <span>同时开启下一期生活费</span>
+        <input id="autoStartNextCheck" type="checkbox" checked />
+      </label>
+
+      <div id="nextCycleInlineFields" class="ios-form-group compact-top">
+        <label class="ios-field">
+          <span>下期发放额</span>
+          <input id="nextCycleAmountInput" type="number" inputmode="decimal" placeholder="3000" />
+        </label>
+      </div>
+
+      <div class="dialog-btn-row">
+        <button id="cancelSettleBtn" class="ios-btn neutral flex1">取消</button>
+        <button id="confirmSettleBtn" class="ios-btn primary flex1">确认存卡</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 4：账户手动存取款 -->
+  <div id="cardAdjustModal" class="dialog-overlay hidden">
+    <div class="ios-dialog">
+      <div class="dialog-head">
+        <h3 id="cardAdjustTitle">手动存入专卡</h3>
+        <p id="cardAdjustSubtitle" class="dialog-sub">同步账户实际余额变动</p>
+      </div>
+
+      <div class="ios-form-group">
+        <label class="ios-field">
+          <span>变动金额</span>
+          <input id="cardAdjustAmount" type="number" inputmode="decimal" placeholder="200" />
+        </label>
+        <label class="ios-field">
+          <span>备注说明</span>
+          <input id="cardAdjustNote" type="text" maxlength="30" placeholder="选填（如利息、动用）" />
+        </label>
+      </div>
+
+      <div class="dialog-btn-row">
+        <button id="cancelCardAdjustBtn" class="ios-btn neutral flex1">取消</button>
+        <button id="saveCardAdjustBtn" class="ios-btn primary flex1">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 5：快速选择生活费期数（iOS 底部列表抽屉） -->
+  <div id="cyclePickerModal" class="modal-overlay hidden">
+    <div id="cyclePickerBackdrop" class="modal-backdrop"></div>
+    <div class="ios-sheet picker-sheet">
+      <div class="sheet-grabber"></div>
+      <div class="picker-header">
+        <div>
+          <span class="picker-title">选择生活费期数</span>
+          <span id="pickerCountBadge" class="picker-count">共 0 期</span>
+        </div>
+        <div class="picker-header-right">
+          <button id="pickerNewCycleBtn" class="sheet-link-btn">＋新期</button>
+          <button id="closeCyclePickerBtn" class="picker-close-btn" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="cyclePickerBody" class="picker-body"></div>
+    </div>
+  </div>
+
+  <!-- 弹窗 6：自定义分类 -->
+  <div id="customCatModal" class="dialog-overlay hidden">
+    <div class="ios-dialog">
+      <div class="dialog-head">
+        <h3 id="customCatTitle">自定义支出分类</h3>
+        <p class="dialog-sub">新建专属分类，也可以删除已建的自定义分类</p>
+      </div>
+
+      <div class="ios-form-group">
+        <label class="ios-field">
+          <span>分类名称</span>
+          <input id="customCatNameInput" type="text" maxlength="6" placeholder="如：房租、宠物、美容" />
+        </label>
+      </div>
+
+      <div class="picker-mini-label">选择图标</div>
+      <div id="customIconPicker" class="icon-picker-grid"></div>
+
+      <div class="picker-mini-label">选择颜色</div>
+      <div id="customColorPicker" class="color-picker-row"></div>
+
+      <div id="customCatManageWrap" class="custom-manage-wrap hidden">
+        <div class="picker-mini-label">已添加的自定义分类</div>
+        <div id="customCatManageList" class="custom-manage-list"></div>
+      </div>
+
+      <div class="dialog-btn-row">
+        <button id="cancelCustomCatBtn" class="ios-btn neutral flex1">关闭</button>
+        <button id="saveCustomCatBtn" class="ios-btn primary flex1">添加分类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 7：添加 / 编辑 银行卡 / 支付宝 / 微信 -->
+  <div id="accountModal" class="dialog-overlay hidden">
+    <div class="ios-dialog">
+      <div class="dialog-head">
+        <h3 id="accountModalTitle">添加资产账户</h3>
+        <p class="dialog-sub">支持添加银行卡、支付宝、微信或其他储蓄账户</p>
+      </div>
+
+      <div id="accountTypePills" class="type-pill-grid">
+        <button type="button" class="acct-type-btn active" data-acct-type="bank">银行卡</button>
+        <button type="button" class="acct-type-btn" data-acct-type="alipay">支付宝</button>
+        <button type="button" class="acct-type-btn" data-acct-type="wechat">微信</button>
+        <button type="button" class="acct-type-btn" data-acct-type="other">其他</button>
+      </div>
+
+      <div class="ios-form-group">
+        <label class="ios-field">
+          <span>账户名称</span>
+          <input id="accountNameInput" type="text" maxlength="16" placeholder="如：招商银行" />
+        </label>
+        <label class="ios-field">
+          <span>初始余额</span>
+          <input id="accountInitBalInput" type="number" inputmode="decimal" placeholder="0.00" />
+        </label>
+        <label class="ios-field">
+          <span>备注/尾号</span>
+          <input id="accountNoteInput" type="text" maxlength="20" placeholder="选填（如尾号8848）" />
+        </label>
+      </div>
+
+      <label id="setAsPrimaryWrap" class="ios-switch-row">
+        <span>同时设为「生活费专卡」</span>
+        <input id="setAsPrimaryCheck" type="checkbox" />
+      </label>
+
+      <div class="dialog-btn-row">
+        <button id="cancelAccountBtn" class="ios-btn neutral flex1">取消</button>
+        <button id="saveAccountBtn" class="ios-btn primary flex1">保存</button>
+      </div>
+      <button id="deleteAccountBtn" class="danger-link-btn hidden">删除该账户及流水</button>
+    </div>
+  </div>
+
+  <!-- 弹窗 8：更换生活费专卡（底部列表抽屉） -->
+  <div id="primaryPickerModal" class="modal-overlay hidden">
+    <div id="primaryPickerBackdrop" class="modal-backdrop"></div>
+    <div class="ios-sheet picker-sheet">
+      <div class="sheet-grabber"></div>
+      <div class="picker-header">
+        <div>
+          <span class="picker-title">选择生活费专卡</span>
+          <span class="picker-count">结算时默认转入此账户</span>
+        </div>
+        <div class="picker-header-right">
+          <button id="primaryPickerAddBtn" class="sheet-link-btn">＋新账户</button>
+          <button id="closePrimaryPickerBtn" class="picker-close-btn" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div id="primaryPickerBody" class="picker-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="ios-toast hidden"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
