@@ -2523,6 +2523,23 @@
       e.target.value = '';
     });
 
+    el('checkUpdateBtn')?.addEventListener('click', async () => {
+      showToast('正在拉取最新版本...');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+      } catch {}
+      const url = new URL(window.location.href);
+      url.searchParams.set('_t', String(Date.now()));
+      window.location.replace(url.toString());
+    });
+
     el('clearAllBtn').addEventListener('click', () => {
       if (!confirm('确定清空所有数据（含自定义分类与全部账户）吗？')) return;
       store.cycles = [];
@@ -2549,8 +2566,16 @@
   }
 
   if ('serviceWorker' in navigator) {
+    let swRefreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (swRefreshing) return;
+      swRefreshing = true;
+      window.location.reload();
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+        .then((reg) => reg.update().catch(() => {}))
+        .catch(() => {});
     });
   }
 
