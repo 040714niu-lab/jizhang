@@ -3209,20 +3209,26 @@
     });
 
     el('checkUpdateBtn')?.addEventListener('click', async () => {
-      showToast('正在拉取最新版本...');
+      if (!navigator.onLine) {
+        showToast('当前处于离线状态，联网后再检查更新');
+        return;
+      }
+      showToast('正在检查并更新缓存...');
       try {
-        if ('caches' in window) {
-          const keys = await caches.keys();
-          await Promise.all(keys.map((k) => caches.delete(k)));
-        }
         if ('serviceWorker' in navigator) {
           const regs = await navigator.serviceWorker.getRegistrations();
           await Promise.all(regs.map((r) => r.update().catch(() => {})));
+          // 通知当前激活的 SW 重填最新离线缓存（绝不清空后留空）
+          if (navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'REFRESH_CACHE' });
+          }
         }
       } catch {}
-      const url = new URL(window.location.href);
-      url.searchParams.set('_t', String(Date.now()));
-      window.location.replace(url.toString());
+      setTimeout(() => {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.set('_t', String(Date.now()));
+        window.location.replace(cleanUrl.toString());
+      }, 350);
     });
 
     el('clearAllBtn').addEventListener('click', () => {
@@ -3255,6 +3261,15 @@
       try { localStorage.setItem(BANNER_DISMISSED_KEY, '1'); } catch {}
     });
   }
+
+  // 如果网址带临时刷新参数 _t，自动清理回干净地址，避免被 Safari 记住带参地址导致离线绕过缓存
+  try {
+    const curUrl = new URL(window.location.href);
+    if (curUrl.searchParams.has('_t')) {
+      curUrl.searchParams.delete('_t');
+      window.history.replaceState(null, '', curUrl.pathname + curUrl.search + curUrl.hash);
+    }
+  } catch {}
 
   if ('serviceWorker' in navigator) {
     let swRefreshing = false;
