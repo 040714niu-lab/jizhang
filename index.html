@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <style>html,body{background:#f4f5f8}@media(prefers-color-scheme:dark){html,body{background:#080a0f}}</style>
-  <link rel="stylesheet" href="./styles.css?v=30" />
+  <link rel="stylesheet" href="./styles.css?v=31" />
 </head>
 <body>
   <div class="app-shell">
@@ -261,6 +261,10 @@
             <span>开启新一期生活费</span>
             <span class="chevron">›</span>
           </button>
+          <button id="manageCategoriesBtn" class="ios-row-btn">
+            <span>管理收支分类</span>
+            <span class="chevron">›</span>
+          </button>
           <button id="exportCsvBtn" class="ios-row-btn">
             <span>导出 Excel 表格 (.csv)</span>
             <span class="chevron">›</span>
@@ -292,7 +296,7 @@
           </button>
         </div>
 
-        <p class="ios-footnote">当前版本 v30 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+        <p class="ios-footnote">当前版本 v31 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
       </section>
     </main>
 
@@ -567,18 +571,35 @@
     </div>
   </div>
 
-  <!-- 弹窗 6：自定义分类 -->
+  <!-- 弹窗 6：管理分类（自由增删与恢复系统分类） -->
   <div id="customCatModal" class="dialog-overlay hidden">
-    <div class="ios-dialog">
+    <div class="ios-dialog cat-manage-dialog">
       <div class="dialog-head">
-        <h3 id="customCatTitle">自定义支出分类</h3>
-        <p class="dialog-sub">新建专属分类，也可以删除已建的自定义分类</p>
+        <h3 id="customCatTitle">管理分类</h3>
+        <p class="dialog-sub">自由移除不需要的分类或新增专属分类，不影响历史账单</p>
       </div>
+
+      <div class="ios-segmented cat-manage-seg">
+        <button type="button" id="catManageExpenseBtn" class="seg-item active">支出分类</button>
+        <button type="button" id="catManageTopupBtn" class="seg-item">加钱分类</button>
+      </div>
+
+      <div id="customCatManageWrap" class="custom-manage-wrap">
+        <div class="picker-mini-label">当前显示的分类（点 ✕ 移除）</div>
+        <div id="customCatManageList" class="custom-manage-list"></div>
+      </div>
+
+      <div id="hiddenCatRestoreWrap" class="custom-manage-wrap hidden">
+        <div class="picker-mini-label">已移除的系统分类（点 ＋ 恢复）</div>
+        <div id="hiddenCatRestoreList" class="custom-manage-list"></div>
+      </div>
+
+      <div class="cat-add-divider">新建自定义分类</div>
 
       <div class="ios-form-group">
         <label class="ios-field">
           <span>分类名称</span>
-          <input id="customCatNameInput" type="text" maxlength="6" placeholder="如：房租、宠物、美容" />
+          <input id="customCatNameInput" type="text" maxlength="6" placeholder="如：房租、宠物、饭卡" />
         </label>
       </div>
 
@@ -588,13 +609,8 @@
       <div class="picker-mini-label">选择颜色</div>
       <div id="customColorPicker" class="color-picker-row"></div>
 
-      <div id="customCatManageWrap" class="custom-manage-wrap hidden">
-        <div class="picker-mini-label">已添加的自定义分类</div>
-        <div id="customCatManageList" class="custom-manage-list"></div>
-      </div>
-
       <div class="dialog-btn-row">
-        <button id="cancelCustomCatBtn" class="ios-btn neutral flex1">关闭</button>
+        <button id="cancelCustomCatBtn" class="ios-btn neutral flex1">完成</button>
         <button id="saveCustomCatBtn" class="ios-btn primary flex1">添加分类</button>
       </div>
     </div>
@@ -678,6 +694,6 @@
 
   <div id="toast" class="ios-toast hidden"></div>
 
-  <script src="./app.js?v=30"></script>
+  <script src="./app.js?v=31"></script>
 </body>
 </html>

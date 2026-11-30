@@ -1,5 +1,5 @@
 (() => {
-  const APP_VERSION = 'v30';
+  const APP_VERSION = 'v31';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
   let manualUpdatePending = false;
@@ -140,6 +140,10 @@
       expense: Array.isArray(parsed?.customCategories?.expense) ? parsed.customCategories.expense : [],
       topup: Array.isArray(parsed?.customCategories?.topup) ? parsed.customCategories.topup : []
     };
+    const hiddenCategories = {
+      expense: Array.isArray(parsed?.hiddenCategories?.expense) ? parsed.hiddenCategories.expense : [],
+      topup: Array.isArray(parsed?.hiddenCategories?.topup) ? parsed.hiddenCategories.topup : []
+    };
 
     let accounts = Array.isArray(parsed?.accounts) ? parsed.accounts.slice() : [];
     let primaryCardId = parsed?.primaryCardId || null;
@@ -276,6 +280,7 @@
       cycles,
       cardTx: [],
       customCategories,
+      hiddenCategories,
       accounts,
       primaryCardId,
       defaultReceiveAccountId
@@ -343,7 +348,9 @@
     cardAdjustTargetId: store.primaryCardId,
     // 流水折叠状态（默认折叠）
     expandedAccountIds: new Set(),
-    // 自定义分类状态
+    // 自定义分类管理状态
+    catManageType: 'expense',
+    catManageFromSettings: false,
     customIconKey: 'tag',
     customColor: '#007aff',
     // 账户添加/编辑状态
@@ -465,8 +472,17 @@
 
   function getCategoriesForType(type) {
     const builtIn = CATEGORIES[type] || CATEGORIES.expense;
+    const hiddenSet = new Set(store.hiddenCategories?.[type] || []);
+    const visibleBuiltIn = builtIn.filter((c) => !hiddenSet.has(c.id));
     const custom = store.customCategories[type] || [];
-    return [...builtIn, ...custom];
+    const combined = [...visibleBuiltIn, ...custom];
+    return combined.length > 0 ? combined : [builtIn[0]];
+  }
+
+  function getHiddenBuiltInCategories(type) {
+    const builtIn = CATEGORIES[type] || CATEGORIES.expense;
+    const hiddenSet = new Set(store.hiddenCategories?.[type] || []);
+    return builtIn.filter((c) => hiddenSet.has(c.id));
   }
 
   function getCategoryInfo(type, catId, fallbackName = '', record = null) {
@@ -502,6 +518,9 @@
     const list = getCategoriesForType(type);
     const found = list.find((c) => c.id === catId);
     if (found) return found;
+    // 若系统默认分类已被用户移除，历史账单仍保留原图标、颜色与名称
+    const builtInFound = (CATEGORIES[type] || CATEGORIES.expense).find((c) => c.id === catId);
+    if (builtInFound) return builtInFound;
     return {
       id: catId,
       name: fallbackName || '自定义',
@@ -1364,18 +1383,24 @@
     el('cyclePickerModal').classList.add('hidden');
   }
 
-  // ==================== 自定义分类弹窗 ====================
-  function openCustomCatModal() {
-    el('customCatTitle').textContent = ui.entryType === 'expense' ? '自定义支出分类' : '自定义加钱分类';
+  // ==================== 分类管理弹窗（增删系统/自定义分类 + 恢复） ====================
+  function openCustomCatModal(initialType = null, fromSettings = false) {
+    ui.catManageType = (initialType === 'topup' || initialType === 'expense')
+      ? initialType
+      : (ui.entryType === 'topup' ? 'topup' : 'expense');
+    ui.catManageFromSettings = Boolean(fromSettings);
     el('customCatNameInput').value = '';
     ui.customIconKey = 'tag';
     ui.customColor = '#007aff';
     syncCustomCatModalUI();
     el('customCatModal').classList.remove('hidden');
-    setTimeout(() => el('customCatNameInput').focus(), 60);
   }
 
   function syncCustomCatModalUI() {
+    const type = ui.catManageType;
+    el('catManageExpenseBtn').classList.toggle('active', type === 'expense');
+    el('catManageTopupBtn').classList.toggle('active', type === 'topup');
+
     el('customIconPicker').innerHTML = CUSTOM_ICON_KEYS.map((key) => `
       <button type="button" class="icon-pick-btn ${key === ui.customIconKey ? 'selected' : ''}" data-icon-key="${key}">
         ${ICONS[key]}
@@ -1386,25 +1411,37 @@
       <button type="button" class="color-dot-btn ${hex === ui.customColor ? 'selected' : ''}" data-color="${hex}" style="background:${hex}"></button>
     `).join('');
 
-    const existing = store.customCategories[ui.entryType] || [];
-    el('customCatManageWrap').classList.toggle('hidden', existing.length === 0);
-    el('customCatManageList').innerHTML = existing.map((c) => `
+    const builtInIds = new Set((CATEGORIES[type] || []).map((c) => c.id));
+    const activeCats = getCategoriesForType(type);
+    el('customCatManageWrap').classList.toggle('hidden', activeCats.length === 0);
+    el('customCatManageList').innerHTML = activeCats.map((c) => `
       <span class="custom-chip">
         <span style="color:${c.color}">●</span>
         <span>${escapeHtml(c.name)}</span>
-        <button type="button" class="custom-chip-del" data-del-custom-cat="${c.id}" aria-label="删除">✕</button>
+        <button type="button" class="custom-chip-del" data-remove-cat="${c.id}" data-is-builtin="${builtInIds.has(c.id) ? '1' : '0'}" aria-label="移除 ${escapeHtml(c.name)}">✕</button>
       </span>
+    `).join('');
+
+    const hiddenBuiltIns = getHiddenBuiltInCategories(type);
+    el('hiddenCatRestoreWrap').classList.toggle('hidden', hiddenBuiltIns.length === 0);
+    el('hiddenCatRestoreList').innerHTML = hiddenBuiltIns.map((c) => `
+      <button type="button" class="custom-chip restorable" data-restore-cat="${c.id}">
+        <span style="color:${c.color}">●</span>
+        <span>${escapeHtml(c.name)}</span>
+        <span class="custom-chip-restore-plus">＋</span>
+      </button>
     `).join('');
   }
 
   function saveCustomCategory() {
+    const type = ui.catManageType;
     const name = el('customCatNameInput').value.trim();
     if (!name) {
       showToast('请输入分类名称');
       return;
     }
 
-    const list = getCategoriesForType(ui.entryType);
+    const list = getCategoriesForType(type);
     if (list.some((c) => c.name === name)) {
       showToast('这个分类已经存在了');
       return;
@@ -1417,11 +1454,19 @@
       iconKey: ui.customIconKey
     };
 
-    store.customCategories[ui.entryType].push(newCat);
-    ui.selectedCatId = newCat.id;
+    if (!Array.isArray(store.customCategories[type])) store.customCategories[type] = [];
+    store.customCategories[type].push(newCat);
+    if (!ui.catManageFromSettings && ui.entryType === type) {
+      ui.selectedCatId = newCat.id;
+    }
     saveStore();
-    el('customCatModal').classList.add('hidden');
-    syncEntryModalUI();
+    if (ui.catManageFromSettings) {
+      el('customCatNameInput').value = '';
+      syncCustomCatModalUI();
+    } else {
+      el('customCatModal').classList.add('hidden');
+      syncEntryModalUI();
+    }
     showToast(`已添加分类「${name}」`);
   }
 
@@ -2025,11 +2070,20 @@
       }
     } else {
       const cats = getCategoriesForType(ui.entryType);
-      if (!cats.some((c) => c.id === ui.selectedCatId)) {
+      let renderCats = cats;
+      if (ui.editingRecordId && !cats.some((c) => c.id === ui.selectedCatId)) {
+        const cycle = getViewingCycle();
+        const oldRec = (cycle?.records || []).find((r) => r.id === ui.editingRecordId);
+        if (oldRec && oldRec.categoryId === ui.selectedCatId) {
+          renderCats = [...cats, getCategoryInfo(ui.entryType, oldRec.categoryId, oldRec.categoryName, oldRec)];
+        } else {
+          ui.selectedCatId = cats[0].id;
+        }
+      } else if (!cats.some((c) => c.id === ui.selectedCatId)) {
         ui.selectedCatId = cats[0].id;
       }
 
-      el('categoryGrid').innerHTML = cats.map((c) => `
+      el('categoryGrid').innerHTML = renderCats.map((c) => `
         <button type="button" class="cat-option ${c.id === ui.selectedCatId ? 'selected' : ''}" data-cat="${c.id}">
           <span class="cat-option-icon">${getCategoryIconSvg(c)}</span>
           <span class="cat-option-label">${escapeHtml(c.name)}</span>
@@ -2037,7 +2091,7 @@
       `).join('') + `
         <button type="button" class="cat-option add-custom" data-add-custom="1">
           <span class="cat-option-icon">${ICONS.plus}</span>
-          <span class="cat-option-label">自定义</span>
+          <span class="cat-option-label">管理分类</span>
         </button>
       `;
 
@@ -2348,7 +2402,11 @@
     }
 
     // 普通支出或加钱（同步扣减/增加对应消费口袋余额）
-    const catInfo = getCategoryInfo(ui.entryType, ui.selectedCatId);
+    const catInfo = getCategoryInfo(
+      ui.entryType,
+      ui.selectedCatId,
+      oldRec?.categoryId === ui.selectedCatId ? (oldRec.categoryName || '') : ''
+    );
     const chosenAcct = getAccountById(ui.selectedEntryAccountId) || getDefaultReceiveAccount();
     const linkId = oldRec?.linkId || ('rec_lnk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
 
@@ -2588,6 +2646,7 @@
       defaultReceiveAccountId: store.defaultReceiveAccountId,
       cycles: store.cycles,
       customCategories: store.customCategories,
+      hiddenCategories: store.hiddenCategories,
       accounts: store.accounts
     };
     downloadBlob(`生活费记账备份_${formatTodayStr()}.json`, JSON.stringify(payload, null, 2), 'application/json');
@@ -2817,7 +2876,7 @@
     el('categoryGrid').addEventListener('click', (e) => {
       const addCustomBtn = e.target.closest('[data-add-custom]');
       if (addCustomBtn) {
-        openCustomCatModal();
+        openCustomCatModal(ui.entryType, false);
         return;
       }
       const btn = e.target.closest('.cat-option');
@@ -2826,7 +2885,16 @@
       syncEntryModalUI();
     });
 
-    // 自定义分类弹窗
+    // 分类管理弹窗（自由移除/删除/恢复/新增）
+    el('manageCategoriesBtn').addEventListener('click', () => openCustomCatModal('expense', true));
+    el('catManageExpenseBtn').addEventListener('click', () => {
+      ui.catManageType = 'expense';
+      syncCustomCatModalUI();
+    });
+    el('catManageTopupBtn').addEventListener('click', () => {
+      ui.catManageType = 'topup';
+      syncCustomCatModalUI();
+    });
     el('customIconPicker').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-icon-key]');
       if (!btn) return;
@@ -2840,14 +2908,51 @@
       syncCustomCatModalUI();
     });
     el('customCatManageList').addEventListener('click', (e) => {
-      const del = e.target.closest('[data-del-custom-cat]');
+      const del = e.target.closest('[data-remove-cat]');
       if (!del) return;
-      const catId = del.dataset.delCustomCat;
-      store.customCategories[ui.entryType] = (store.customCategories[ui.entryType] || []).filter((c) => c.id !== catId);
+      const type = ui.catManageType;
+      const catId = del.dataset.removeCat;
+      const isBuiltIn = del.dataset.isBuiltin === '1';
+      const activeCats = getCategoriesForType(type);
+      if (activeCats.length <= 1) {
+        showToast('至少保留 1 个分类');
+        return;
+      }
+      const target = activeCats.find((c) => c.id === catId);
+      if (isBuiltIn) {
+        if (!store.hiddenCategories) store.hiddenCategories = { expense: [], topup: [] };
+        if (!Array.isArray(store.hiddenCategories[type])) store.hiddenCategories[type] = [];
+        if (!store.hiddenCategories[type].includes(catId)) {
+          store.hiddenCategories[type].push(catId);
+        }
+      } else {
+        store.customCategories[type] = (store.customCategories[type] || []).filter((c) => c.id !== catId);
+      }
       saveStore();
       syncCustomCatModalUI();
-      syncEntryModalUI();
-      showToast('已删除自定义分类');
+      if (!el('entryModal').classList.contains('hidden')) {
+        syncEntryModalUI();
+      }
+      showToast(isBuiltIn ? `已移除「${target?.name || '分类'}」（可随时恢复）` : `已删除分类「${target?.name || '自定义'}」`);
+    });
+    el('hiddenCatRestoreList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-restore-cat]');
+      if (!btn) return;
+      const type = ui.catManageType;
+      const catId = btn.dataset.restoreCat;
+      const builtInCat = (CATEGORIES[type] || []).find((c) => c.id === catId);
+      if (!builtInCat) return;
+      if (getCategoriesForType(type).some((c) => c.name === builtInCat.name)) {
+        showToast(`当前已有同名分类「${builtInCat.name}」`);
+        return;
+      }
+      store.hiddenCategories[type] = (store.hiddenCategories?.[type] || []).filter((id) => id !== catId);
+      saveStore();
+      syncCustomCatModalUI();
+      if (!el('entryModal').classList.contains('hidden')) {
+        syncEntryModalUI();
+      }
+      showToast(`已恢复分类「${builtInCat.name}」`);
     });
     el('cancelCustomCatBtn').addEventListener('click', () => el('customCatModal').classList.add('hidden'));
     el('saveCustomCatBtn').addEventListener('click', saveCustomCategory);
@@ -3197,6 +3302,7 @@
           store.cycles = restored.cycles;
           store.cardTx = [];
           store.customCategories = restored.customCategories;
+          store.hiddenCategories = restored.hiddenCategories;
           store.accounts = restored.accounts;
           store.primaryCardId = restored.primaryCardId;
           store.defaultReceiveAccountId = restored.defaultReceiveAccountId;
@@ -3263,6 +3369,7 @@
       store.cycles = [];
       store.cardTx = [];
       store.customCategories = { expense: [], topup: [] };
+      store.hiddenCategories = { expense: [], topup: [] };
       store.accounts = [
         createDefaultAccount([]),
         createDefaultWechatAccount(),

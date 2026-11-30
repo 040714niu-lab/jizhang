@@ -1363,6 +1363,9 @@ button {
 .ios-dialog {
   width: 100%;
   max-width: 332px;
+  max-height: 86dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--surface);
   border-radius: 16px;
   padding: 16px;
@@ -1876,16 +1879,40 @@ button {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
-.custom-manage-wrap {
+.cat-manage-dialog {
+  max-width: 348px;
+}
+
+.cat-manage-seg {
+  width: 100%;
   margin-bottom: 12px;
+}
+
+.cat-manage-seg .seg-item {
+  flex: 1;
+  padding: 5px 10px;
+}
+
+.cat-add-divider {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 10px 2px 8px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--separator);
+}
+
+.custom-manage-wrap {
+  margin-bottom: 10px;
 }
 
 .custom-manage-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 76px;
+  max-height: 112px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .custom-chip {
@@ -1894,8 +1921,8 @@ button {
   gap: 5px;
   background: var(--surface-secondary);
   border-radius: 999px;
-  padding: 4px 8px 4px 10px;
-  font-size: 12px;
+  padding: 4px 7px 4px 9px;
+  font-size: 12.5px;
 }
 
 .custom-chip-del {
@@ -1904,7 +1931,31 @@ button {
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 1px 3px;
+  line-height: 1;
+}
+
+.custom-chip-del:active {
+  color: var(--red);
+}
+
+.custom-chip.restorable {
+  border: 1px dashed var(--separator);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px 9px;
+}
+
+.custom-chip.restorable:active {
+  background: var(--surface-secondary);
+}
+
+.custom-chip-restore-plus {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
 }
 
 .type-pill-grid {
