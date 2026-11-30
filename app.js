@@ -1,5 +1,5 @@
 (() => {
-  const APP_VERSION = 'v29';
+  const APP_VERSION = 'v30';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
   let manualUpdatePending = false;
@@ -1948,10 +1948,13 @@
       ui.editingRecordId = null;
       ui.entryType = preset?.entryType || 'expense';
       ui.selectedCatId = getCategoriesForType('expense')[0].id;
-      if (!getAccountById(ui.selectedEntryAccountId) || !isPocketAccount(getAccountById(ui.selectedEntryAccountId))) {
-        ui.selectedEntryAccountId = cycle?.receiveAccountId || getDefaultReceiveAccount().id;
-      }
-      ensureValidTransferPair(preset?.fromAccountId || getDefaultReceiveAccount().id, preset?.toAccountId || null);
+      // 每次新记一笔都默认回到「当前这期生活费的实际发放账户」，不沿用上一笔临时切换过的账户
+      const cycleRecvAcc = cycle?.receiveAccountId ? getAccountById(cycle.receiveAccountId) : null;
+      const defaultPocketId = (cycleRecvAcc && isPocketAccount(cycleRecvAcc))
+        ? cycleRecvAcc.id
+        : (getPocketAccounts()[0]?.id || getDefaultReceiveAccount().id);
+      ui.selectedEntryAccountId = defaultPocketId;
+      ensureValidTransferPair(preset?.fromAccountId || defaultPocketId, preset?.toAccountId || null);
       el('transferFeeInput').value = '';
       ui.expr = '';
       el('noteInput').value = '';
