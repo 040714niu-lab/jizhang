@@ -532,7 +532,7 @@ button {
 .ledger-tools-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 10px;
 }
 
@@ -552,8 +552,8 @@ button {
   background: rgba(118, 118, 128, 0.12);
   color: var(--text-primary);
   border-radius: 10px;
-  padding: 7px 10px;
-  font-size: 12.5px;
+  padding: 7px 8px;
+  font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -571,6 +571,20 @@ button {
 
 .sort-pill-btn:active {
   opacity: 0.7;
+}
+
+.sort-pill-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.bal-expand-chevron {
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+
+.bal-expand-all-btn.active .bal-expand-chevron {
+  transform: rotate(180deg);
 }
 
 .search-svg {
@@ -612,11 +626,18 @@ button {
 
 .ledger-item {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   padding: 10px 14px;
-  gap: 12px;
+  gap: 0;
   cursor: pointer;
   position: relative;
+}
+
+.ledger-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
 }
 
 .ledger-item:active {
@@ -640,6 +661,7 @@ button {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .item-mid {
@@ -727,6 +749,131 @@ button {
   color: var(--text-secondary);
   margin-top: 2px;
   line-height: 1.1;
+}
+
+/* 明细每笔可折叠多口袋余额条 + 展开全口袋快照 */
+.ledger-bal-wrap {
+  margin-top: 6px;
+  padding-left: 48px;
+  width: 100%;
+}
+
+.ledger-bal-trigger {
+  width: 100%;
+  border: none;
+  border-radius: 9px;
+  padding: 5px 8px;
+  background: rgba(118, 118, 128, 0.08);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ledger-bal-trigger:active {
+  opacity: 0.76;
+}
+
+.ledger-bal-trigger.expanded {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.ledger-bal-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+}
+
+.ledger-bal-acct {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ledger-bal-sep {
+  opacity: 0.45;
+}
+
+.ledger-bal-total {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ledger-bal-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ledger-bal-chevron {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  transition: transform 0.18s ease, color 0.14s ease;
+}
+
+.ledger-bal-trigger.expanded .ledger-bal-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.ledger-all-pockets {
+  margin-top: 6px;
+  margin-left: 48px;
+  padding: 7px 8px;
+  border-radius: 11px;
+  background: var(--surface-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ledger-pocket-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.35;
+  background: var(--surface);
+  color: var(--text-secondary);
+  border: 0.5px solid var(--separator);
+  white-space: nowrap;
+}
+
+.ledger-pocket-pill.touched {
+  background: var(--accent-soft);
+  border-color: rgba(0, 122, 255, 0.36);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ledger-bal-acct.negative,
+.ledger-bal-total.negative,
+.ledger-pocket-pill .negative {
+  color: var(--red);
+}
+
+@media (prefers-color-scheme: dark) {
+  .ledger-bal-trigger {
+    background: rgba(255, 255, 255, 0.065);
+  }
+  .ledger-pocket-pill.touched {
+    border-color: rgba(10, 132, 255, 0.48);
+  }
 }
 
 /* 存钱卡页 */

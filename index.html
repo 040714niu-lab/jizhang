@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <style>html,body{background:#f4f5f8}@media(prefers-color-scheme:dark){html,body{background:#080a0f}}</style>
-  <link rel="stylesheet" href="./styles.css?v=31" />
+  <link rel="stylesheet" href="./styles.css?v=32" />
 </head>
 <body>
   <div class="app-shell">
@@ -106,12 +106,16 @@
           </div>
         </div>
 
-        <!-- 紧凑搜索栏 + 金额排序切换 -->
+        <!-- 紧凑搜索栏 + 一键全展余额 + 金额排序切换 -->
         <div class="ledger-tools-row">
           <div class="ios-search-bar">
             <svg class="search-svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
-            <input id="searchInput" type="search" placeholder="搜索分类、备注或金额" autocomplete="off" />
+            <input id="searchInput" type="search" placeholder="搜索分类、备注" autocomplete="off" />
           </div>
+          <button id="toggleAllBalBtn" type="button" class="sort-pill-btn bal-expand-all-btn" aria-label="展开或收起全部明细余额" aria-pressed="false">
+            <svg class="bal-expand-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            <span id="toggleAllBalLabel">展开余额</span>
+          </button>
           <button id="ledgerSortBtn" type="button" class="sort-pill-btn" aria-label="切换排序方式">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
             <span id="ledgerSortLabel">按时间</span>
@@ -296,7 +300,7 @@
           </button>
         </div>
 
-        <p class="ios-footnote">当前版本 v31 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+        <p class="ios-footnote">当前版本 v32 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
       </section>
     </main>
 
@@ -694,6 +698,6 @@
 
   <div id="toast" class="ios-toast hidden"></div>
 
-  <script src="./app.js?v=31"></script>
+  <script src="./app.js?v=32"></script>
 </body>
 </html>

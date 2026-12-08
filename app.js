@@ -1,5 +1,5 @@
 (() => {
-  const APP_VERSION = 'v31';
+  const APP_VERSION = 'v32';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
   let manualUpdatePending = false;
@@ -348,6 +348,10 @@
     cardAdjustTargetId: store.primaryCardId,
     // 流水折叠状态（默认折叠）
     expandedAccountIds: new Set(),
+    // 明细逐笔多口袋余额折叠状态（默认折叠，支持单笔或一键全部展开）
+    expandedLedgerBalIds: new Set(),
+    lastLedgerSnapshot: null,
+    lastFilteredRecordIds: [],
     // 自定义分类管理状态
     catManageType: 'expense',
     catManageFromSettings: false,
@@ -583,6 +587,94 @@
       balanceMap.set(r.id, running);
     }
     return balanceMap;
+  }
+
+  // 严格按时间正序推算每笔交易发生后「各消费口袋实时余额快照」与本笔变动账户
+  function computeCyclePocketSnapshots(cycle) {
+    const pockets = getPocketAccounts();
+    const pocketMeta = pockets.map((a) => ({
+      id: a.id,
+      name: a.name,
+      color: (ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other).color
+    }));
+    const indexById = new Map(pockets.map((a, i) => [a.id, i]));
+    const snapshotMap = new Map();
+    const touchedMap = new Map();
+
+    if (!cycle || pockets.length === 0) {
+      return { cycleId: cycle?.id || null, pockets: pocketMeta, snapshotMap, touchedMap };
+    }
+
+    const chronological = (cycle.records || []).slice().sort(compareRecordsChrono);
+    const recvIdx = (cycle.receiveAccountId && indexById.has(cycle.receiveAccountId))
+      ? indexById.get(cycle.receiveAccountId)
+      : 0;
+
+    const applyRecordDeltaToArr = (arr, r) => {
+      const amt = Number(r?.amount || 0);
+      const fee = Math.max(0, Number(r?.fee || 0));
+      const addIdx = (idx, d) => {
+        if (idx >= 0) arr[idx] = Math.round((arr[idx] + d) * 100) / 100;
+      };
+      const idxOf = (id, fallback) => (id && indexById.has(id) ? indexById.get(id) : fallback);
+      const touched = [];
+      const pushTouched = (idx) => {
+        if (idx >= 0 && !touched.includes(idx)) touched.push(idx);
+      };
+
+      if (r.type === 'transfer_internal') {
+        const fIdx = idxOf(r.fromAccountId, -1);
+        const tIdx = idxOf(r.toAccountId, -1);
+        addIdx(fIdx, -(amt + fee));
+        addIdx(tIdx, amt);
+        pushTouched(fIdx);
+        pushTouched(tIdx);
+      } else if (r.type === 'transfer_to_savings') {
+        const fIdx = idxOf(r.fromAccountId, recvIdx);
+        addIdx(fIdx, -(amt + fee));
+        pushTouched(fIdx);
+      } else if (r.isTransfer) {
+        const tIdx = idxOf(r.toAccountId, recvIdx);
+        addIdx(tIdx, amt);
+        pushTouched(tIdx);
+      } else if (r.type === 'expense') {
+        const sIdx = idxOf(r.accountId, recvIdx);
+        addIdx(sIdx, -amt);
+        pushTouched(sIdx);
+      } else {
+        const dIdx = idxOf(r.accountId, recvIdx);
+        addIdx(dIdx, amt);
+        pushTouched(dIdx);
+      }
+      return touched;
+    };
+
+    const running = new Array(pockets.length).fill(0);
+    running[recvIdx] = Math.round(Number(cycle.initialAmount || 0) * 100) / 100;
+
+    // 单一进行中周期时对齐各口袋期初/历史偏置，确保最后一笔快照与 Hero 各口袋当前实际余额一致
+    const activeCount = store.cycles.filter((c) => c.status === 'active').length;
+    if (cycle.status === 'active' && activeCount === 1) {
+      const cycleEnd = running.slice();
+      for (const r of chronological) {
+        applyRecordDeltaToArr(cycleEnd, r);
+      }
+      for (let i = 0; i < pockets.length; i++) {
+        const actual = computeAccountLedger(pockets[i].initialBalance || 0, pockets[i].tx || []).balance;
+        const offset = Math.round((actual - cycleEnd[i]) * 100) / 100;
+        if (offset !== 0) {
+          running[i] = Math.round((running[i] + offset) * 100) / 100;
+        }
+      }
+    }
+
+    for (const r of chronological) {
+      const touched = applyRecordDeltaToArr(running, r);
+      snapshotMap.set(r.id, running.slice());
+      touchedMap.set(r.id, touched);
+    }
+
+    return { cycleId: cycle.id, pockets: pocketMeta, snapshotMap, touchedMap };
   }
 
   function computeCycleMetrics(cycle) {
@@ -843,6 +935,70 @@
     renderCategorySpectrum(cycle);
   }
 
+  const LEDGER_CHEVRON_SVG = '<svg class="ledger-bal-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+  function buildLedgerExpandedPocketsHtml(recId, snap) {
+    const vals = snap?.snapshotMap?.get(recId);
+    if (!vals || !snap?.pockets?.length) return '';
+    const touched = snap.touchedMap.get(recId) || [];
+    const pillsHtml = snap.pockets.map((p, idx) => {
+      const val = vals[idx] || 0;
+      const isTouched = touched.includes(idx);
+      return `<span class="ledger-pocket-pill ${isTouched ? 'touched' : ''}">
+        <span class="ledger-bal-dot" style="background:${p.color}"></span>
+        <span>${escapeHtml(p.name)}</span>
+        <span class="tabular ${val < 0 ? 'negative' : ''}">${formatSignedBalance(val)}</span>
+      </span>`;
+    }).join('');
+    return `<div class="ledger-all-pockets">${pillsHtml}</div>`;
+  }
+
+  function buildLedgerBalTriggerHtml(recId, balAfter, snap, isExpanded) {
+    const vals = snap?.snapshotMap?.get(recId);
+    const touched = snap?.touchedMap?.get(recId) || [];
+    const totalCls = balAfter < 0 ? 'negative' : '';
+    const totalSpan = `<span class="ledger-bal-total tabular ${totalCls}">总余 ${formatSignedBalance(balAfter)}</span>`;
+
+    if (!vals || !snap?.pockets?.length) {
+      return `<div class="ledger-bal-trigger"><span class="ledger-bal-left">${totalSpan}</span></div>`;
+    }
+
+    let leftHtml = '';
+    if (touched.length >= 2) {
+      const parts = touched.map((idx) => {
+        const p = snap.pockets[idx];
+        const v = vals[idx] || 0;
+        return `<span class="ledger-bal-acct ${v < 0 ? 'negative' : ''}"><span class="ledger-bal-dot" style="background:${p.color}"></span><span>${escapeHtml(p.name)} <span class="tabular">${formatSignedBalance(v)}</span></span></span>`;
+      }).join('<span class="ledger-bal-sep">·</span>');
+      leftHtml = `${parts}<span class="ledger-bal-sep">·</span>${totalSpan}`;
+    } else if (touched.length === 1) {
+      const idx = touched[0];
+      const p = snap.pockets[idx];
+      const v = vals[idx] || 0;
+      leftHtml = `<span class="ledger-bal-acct ${v < 0 ? 'negative' : ''}"><span class="ledger-bal-dot" style="background:${p.color}"></span><span>${escapeHtml(p.name)}余 <span class="tabular">${formatSignedBalance(v)}</span></span></span><span class="ledger-bal-sep">·</span>${totalSpan}`;
+    } else {
+      leftHtml = totalSpan;
+    }
+
+    return `<button type="button" class="ledger-bal-trigger ${isExpanded ? 'expanded' : ''}" data-toggle-bal="${recId}" aria-expanded="${isExpanded}">
+      <span class="ledger-bal-left">${leftHtml}</span>
+      ${LEDGER_CHEVRON_SVG}
+    </button>`;
+  }
+
+  function syncLedgerExpandAllBtn() {
+    const btn = el('toggleAllBalBtn');
+    const label = el('toggleAllBalLabel');
+    if (!btn || !label) return;
+    const ids = ui.lastFilteredRecordIds || [];
+    const hasRows = ids.length > 0;
+    const allExpanded = hasRows && ids.every((id) => ui.expandedLedgerBalIds.has(id));
+    btn.disabled = !hasRows;
+    btn.classList.toggle('active', allExpanded);
+    btn.setAttribute('aria-pressed', String(allExpanded));
+    label.textContent = allExpanded ? '收起余额' : '展开余额';
+  }
+
   // ==================== Tab 1: 明细（带联动标识与变动后余额） ====================
   function renderLedger() {
     const cycle = getViewingCycle();
@@ -850,6 +1006,9 @@
     const emptyEl = el('emptyLedgerState');
 
     if (!cycle) {
+      ui.lastFilteredRecordIds = [];
+      ui.lastLedgerSnapshot = null;
+      syncLedgerExpandAllBtn();
       listEl.innerHTML = '';
       emptyEl.classList.remove('hidden');
       el('emptyLedgerTitle').textContent = '尚未开启生活费周期';
@@ -859,6 +1018,8 @@
     }
 
     const balanceMap = computeRecordsWithRunningBalance(cycle);
+    const pocketSnap = computeCyclePocketSnapshots(cycle);
+    ui.lastLedgerSnapshot = pocketSnap;
     const q = ui.searchQuery.trim().toLowerCase();
 
     const sortBtn = el('ledgerSortBtn');
@@ -889,6 +1050,8 @@
     });
 
     if (filtered.length === 0) {
+      ui.lastFilteredRecordIds = [];
+      syncLedgerExpandAllBtn();
       listEl.innerHTML = '';
       emptyEl.classList.remove('hidden');
       el('emptyLedgerTitle').textContent = '暂无账单记录';
@@ -898,6 +1061,7 @@
       return;
     }
 
+    ui.lastFilteredRecordIds = filtered.map((r) => r.id);
     emptyEl.classList.add('hidden');
 
     const renderRowHtml = (item) => {
@@ -908,6 +1072,7 @@
       const safeNote = escapeHtml(item.note || '');
       const balAfter = balanceMap.get(item.id);
       const iconSvg = getCategoryIconSvg(cat);
+      const isBalExpanded = ui.expandedLedgerBalIds.has(item.id);
 
       let badgeHtml = '';
       if (isInternal) {
@@ -941,19 +1106,25 @@
       if (safeNote) subParts.push(safeNote);
       const subHtml = subParts.length > 0 ? `<div class="item-sub">${subParts.join(' · ')}</div>` : '';
 
+      const balTriggerHtml = buildLedgerBalTriggerHtml(item.id, balAfter, pocketSnap, isBalExpanded);
+      const expandedPocketsHtml = isBalExpanded ? buildLedgerExpandedPocketsHtml(item.id, pocketSnap) : '';
+
       return `<div class="ledger-item" data-id="${item.id}">
-        <div class="cat-badge" style="background:${cat.color}1a;color:${cat.color}">${iconSvg}</div>
-        <div class="item-mid">
-          <div class="item-title">
-            <span class="item-title-name">${escapeHtml(cat.name)}${badgeHtml}</span>
-            ${dateTimeHtml}
+        <div class="ledger-item-main">
+          <div class="cat-badge" style="background:${cat.color}1a;color:${cat.color}">${iconSvg}</div>
+          <div class="item-mid">
+            <div class="item-title">
+              <span class="item-title-name">${escapeHtml(cat.name)}${badgeHtml}</span>
+              ${dateTimeHtml}
+            </div>
+            ${subHtml}
           </div>
-          ${subHtml}
+          <div class="item-right">
+            <div class="item-amount ${amountCls} tabular">${amountText}</div>
+          </div>
         </div>
-        <div class="item-right">
-          <div class="item-amount ${amountCls} tabular">${amountText}</div>
-          <div class="item-balance-after tabular">余 ${formatSignedBalance(balAfter)}</div>
-        </div>
+        <div class="ledger-bal-wrap">${balTriggerHtml}</div>
+        ${expandedPocketsHtml}
       </div>`;
     };
 
@@ -969,6 +1140,7 @@
         <span>${title} · 共 ${sorted.length} 笔</span>
         <button type="button" class="text-link-btn" data-reset-sort="1">恢复按时间</button>
       </div><div class="day-card">${sorted.map((item) => renderRowHtml(item)).join('')}</div>`;
+      syncLedgerExpandAllBtn();
       return;
     }
 
@@ -1016,6 +1188,7 @@
     }
 
     listEl.innerHTML = html;
+    syncLedgerExpandAllBtn();
   }
 
   // ==================== Tab 2: 存钱卡（可更换生活费专卡 + 折叠流水 + 多账户联动） ====================
@@ -1712,6 +1885,7 @@
       syncCycleInitTx(newCycle, receiveAccountId, formatTimeStr());
       ui.viewingCycleId = newCycle.id;
       ui.selectedEntryAccountId = receiveAccountId;
+      ui.expandedLedgerBalIds.clear();
       showToast(`已新开 ${title}，¥${amount.toFixed(0)} 已入账「${chosenRecvAcc ? chosenRecvAcc.name : ''}」`);
     }
 
@@ -1919,6 +2093,7 @@
       syncCycleInitTx(newCycle, nextRecvId, nowTime);
       ui.viewingCycleId = newCycle.id;
       ui.selectedEntryAccountId = nextRecvId;
+      ui.expandedLedgerBalIds.clear();
     }
 
     saveStore();
@@ -2585,6 +2760,7 @@
     store.defaultReceiveAccountId = demoWechatId;
     ui.viewingCycleId = cyc2Id;
     ui.selectedEntryAccountId = demoWechatId;
+    ui.expandedLedgerBalIds.clear();
     saveStore();
     renderAll();
     showToast('已生成示例数据（含多口袋调拨与手续费）');
@@ -2659,6 +2835,7 @@
       const idx = store.cycles.findIndex((c) => c.id === ui.viewingCycleId);
       if (idx > 0) {
         ui.viewingCycleId = store.cycles[idx - 1].id;
+        ui.expandedLedgerBalIds.clear();
         renderAll();
       }
     });
@@ -2667,6 +2844,7 @@
       const idx = store.cycles.findIndex((c) => c.id === ui.viewingCycleId);
       if (idx !== -1 && idx < store.cycles.length - 1) {
         ui.viewingCycleId = store.cycles[idx + 1].id;
+        ui.expandedLedgerBalIds.clear();
         renderAll();
       }
     });
@@ -2682,6 +2860,7 @@
       const btn = e.target.closest('[data-pick-cycle]');
       if (!btn) return;
       ui.viewingCycleId = btn.dataset.pickCycle;
+      ui.expandedLedgerBalIds.clear();
       closeCyclePicker();
       renderAll();
     });
@@ -2689,6 +2868,7 @@
     el('backToLatestBtn').addEventListener('click', () => {
       if (store.cycles.length > 0) {
         ui.viewingCycleId = getInitialViewingCycleId();
+        ui.expandedLedgerBalIds.clear();
         renderAll();
       }
     });
@@ -2794,6 +2974,18 @@
       if (ui.ledgerSort === 'time') ui.ledgerSort = 'amount_desc';
       else if (ui.ledgerSort === 'amount_desc') ui.ledgerSort = 'amount_asc';
       else ui.ledgerSort = 'time';
+      renderLedger();
+    });
+
+    el('toggleAllBalBtn').addEventListener('click', () => {
+      const ids = ui.lastFilteredRecordIds || [];
+      if (ids.length === 0) return;
+      const allExpanded = ids.every((id) => ui.expandedLedgerBalIds.has(id));
+      if (allExpanded) {
+        ids.forEach((id) => ui.expandedLedgerBalIds.delete(id));
+      } else {
+        ids.forEach((id) => ui.expandedLedgerBalIds.add(id));
+      }
       renderLedger();
     });
 
@@ -2969,6 +3161,33 @@
         renderLedger();
         return;
       }
+      const balBtn = e.target.closest('[data-toggle-bal]');
+      if (balBtn) {
+        const recId = balBtn.dataset.toggleBal;
+        const row = balBtn.closest('.ledger-item');
+        const nextOpen = !ui.expandedLedgerBalIds.has(recId);
+        if (nextOpen) {
+          ui.expandedLedgerBalIds.add(recId);
+        } else {
+          ui.expandedLedgerBalIds.delete(recId);
+        }
+        balBtn.classList.toggle('expanded', nextOpen);
+        balBtn.setAttribute('aria-expanded', String(nextOpen));
+        if (row) {
+          const oldTray = row.querySelector('.ledger-all-pockets');
+          if (nextOpen) {
+            if (!oldTray && ui.lastLedgerSnapshot) {
+              const trayHtml = buildLedgerExpandedPocketsHtml(recId, ui.lastLedgerSnapshot);
+              if (trayHtml) row.insertAdjacentHTML('beforeend', trayHtml);
+            }
+          } else if (oldTray) {
+            oldTray.remove();
+          }
+        }
+        syncLedgerExpandAllBtn();
+        return;
+      }
+      if (e.target.closest('.ledger-all-pockets')) return;
       const row = e.target.closest('.ledger-item');
       if (!row) return;
       const cycle = getViewingCycle();
@@ -3308,6 +3527,7 @@
           store.defaultReceiveAccountId = restored.defaultReceiveAccountId;
           ui.viewingCycleId = getInitialViewingCycleId();
           ui.selectedEntryAccountId = getDefaultReceiveAccount().id;
+          ui.expandedLedgerBalIds.clear();
           saveStore();
           renderAll();
           showToast('已恢复备份');
@@ -3380,6 +3600,7 @@
       ui.viewingCycleId = null;
       ui.selectedEntryAccountId = 'acc_default_wechat';
       ui.expandedAccountIds.clear();
+      ui.expandedLedgerBalIds.clear();
       saveStore();
       renderAll();
       showToast('已清空');

@@ -1,11 +1,11 @@
-const CACHE_NAME = 'allowance-ledger-cache-v31';
+const CACHE_NAME = 'allowance-ledger-cache-v32';
 const INDEX_URL = new URL('./index.html', self.location.href).href;
 const ROOT_URL = new URL('./', self.location.href).href;
 
 const ASSETS = [
   INDEX_URL,
-  new URL('./styles.css?v=31', self.location.href).href,
-  new URL('./app.js?v=31', self.location.href).href,
+  new URL('./styles.css?v=32', self.location.href).href,
+  new URL('./app.js?v=32', self.location.href).href,
   new URL('./manifest.json', self.location.href).href,
   new URL('./icons/apple-touch-icon.png', self.location.href).href,
   new URL('./icons/icon-192.png', self.location.href).href,
