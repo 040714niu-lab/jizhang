@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <style>html,body{background:#f4f5f8}@media(prefers-color-scheme:dark){html,body{background:#080a0f}}</style>
-  <link rel="stylesheet" href="./styles.css?v=32" />
+  <link rel="stylesheet" href="./styles.css?v=33" />
 </head>
 <body>
   <div class="app-shell">
@@ -59,36 +59,39 @@
           <button id="startFirstCycleBtn" class="ios-btn primary full">发放新一期生活费</button>
         </div>
 
-        <!-- 状态 B：Apple Card 陶瓷白主卡片 + 多彩消费占比光谱条 -->
+        <!-- 状态 B：超矮一屏版主卡片（左指标单行紧排 + 右可点击环形饼图） -->
         <div id="activeCycleHero" class="ios-card hero-card hidden">
-          <div class="hero-top-meta">
-            <span id="remainTitleLabel" class="hero-caption">剩余生活费</span>
-            <div class="hero-meta-right">
-              <span id="cycleDateRange" class="meta-text">11月27日发放 · 第 1 天</span>
-              <span id="cycleStatusPill" class="status-pill active">进行中</span>
-            </div>
-          </div>
+          <div class="hero-ultra-grid">
+            <div class="hero-ultra-left">
+              <div>
+                <div class="hero-top-meta compact">
+                  <span id="remainTitleLabel" class="hero-caption">剩余生活费</span>
+                  <span id="cycleStatusPill" class="status-pill active">第 1 天</span>
+                </div>
+                <div id="cycleRemainAmount" class="hero-amount tabular">¥0.00</div>
+                <div id="cycleDateRange" class="meta-text compact">11月27日起</div>
+              </div>
 
-          <div id="cycleRemainAmount" class="hero-amount tabular">¥0.00</div>
-
-          <!-- Apple Card 风格多彩消费分类占比条 + 百分比图例 -->
-          <div class="spectrum-block">
-            <div id="categorySpectrumBar" class="spectrum-bar"></div>
-            <div id="categorySpectrumLegend" class="spectrum-legend"></div>
-          </div>
-
-          <div class="hero-metrics-grid">
-            <div class="hero-metric">
-              <span id="cycleInitialLabel" class="metric-caption">发放</span>
-              <span id="cycleInitialAmount" class="metric-val tabular">¥0.00</span>
+              <div class="hero-metrics-grid">
+                <div class="hero-metric">
+                  <span id="cycleInitialLabel" class="metric-caption">发放</span>
+                  <span id="cycleInitialAmount" class="metric-val tabular">¥0.00</span>
+                </div>
+                <div class="hero-metric">
+                  <span class="metric-caption">已花</span>
+                  <span id="cycleSpentAmount" class="metric-val tabular">¥0.00</span>
+                </div>
+                <div class="hero-metric">
+                  <span id="thirdMetricLabel" class="metric-caption">加钱</span>
+                  <span id="thirdMetricValue" class="metric-val tabular">¥0.00</span>
+                </div>
+              </div>
             </div>
-            <div class="hero-metric">
-              <span class="metric-caption">已花</span>
-              <span id="cycleSpentAmount" class="metric-val tabular">¥0.00</span>
-            </div>
-            <div class="hero-metric">
-              <span id="thirdMetricLabel" class="metric-caption">加钱</span>
-              <span id="thirdMetricValue" class="metric-val tabular">¥0.00</span>
+
+            <!-- 右侧：可点击环形消费占比饼图 + 紧凑分类百分比图例 -->
+            <div class="spectrum-block">
+              <div id="categorySpectrumBar" class="spectrum-bar"></div>
+              <div id="categorySpectrumLegend" class="spectrum-legend"></div>
             </div>
           </div>
 
@@ -300,7 +303,7 @@
           </button>
         </div>
 
-        <p class="ios-footnote">当前版本 v32 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
+        <p class="ios-footnote">当前版本 v33 · 所有账单和存钱卡数据仅保存在本机浏览器中。更换手机或清理 Safari 数据前，请先导出备份。</p>
       </section>
     </main>
 
@@ -696,8 +699,25 @@
     </div>
   </div>
 
+  <!-- 弹窗 9：首页饼图分类消费明细抽屉（方案 A） -->
+  <div id="catDrawerModal" class="modal-overlay hidden">
+    <div id="catDrawerBackdrop" class="modal-backdrop"></div>
+    <div class="ios-sheet picker-sheet cat-drawer-sheet">
+      <div class="sheet-grabber"></div>
+      <div class="picker-header">
+        <div>
+          <span id="catDrawerTitle" class="picker-title">分类消费明细</span>
+          <span id="catDrawerSub" class="picker-count">共花 ¥0.00</span>
+        </div>
+        <button id="closeCatDrawerBtn" class="picker-close-btn" aria-label="关闭">✕</button>
+      </div>
+      <div id="catDrawerTabs" class="cat-drawer-tabs"></div>
+      <div id="catDrawerBody" class="picker-body cat-drawer-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="ios-toast hidden"></div>
 
-  <script src="./app.js?v=32"></script>
+  <script src="./app.js?v=33"></script>
 </body>
 </html>

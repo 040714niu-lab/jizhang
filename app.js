@@ -1,5 +1,5 @@
 (() => {
-  const APP_VERSION = 'v32';
+  const APP_VERSION = 'v33';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
   let manualUpdatePending = false;
@@ -357,6 +357,10 @@
     catManageFromSettings: false,
     customIconKey: 'tag',
     customColor: '#007aff',
+    // 首页饼图分类明细抽屉状态（方案 A）
+    catDrawerKey: '__all__',
+    catDrawerSubKey: null,
+    lastSpectrumModel: null,
     // 账户添加/编辑状态
     editingAccountId: null,
     selectedAccountType: 'bank',
@@ -800,31 +804,38 @@
       byCat.set(key, prev);
     }
 
-    const sorted = Array.from(byCat.values())
-      .map(({ amount, info }) => ({ ...info, amount, pct: totalSpent > 0 ? (amount / totalSpent) * 100 : 0 }))
+    const sorted = Array.from(byCat.entries())
+      .map(([key, { amount, info }]) => ({ ...info, key, amount, pct: totalSpent > 0 ? (amount / totalSpent) * 100 : 0 }))
       .sort((a, b) => b.amount - a.amount);
 
     return { totalSpent, sorted };
   }
 
-  // 汇总本期各类消费占比，生成剩余生活费下方的多彩分类光谱条 + 每种消费百分比
+  // 汇总本期各类消费占比，生成右侧可点击环形饼图 + 紧凑分类百分比图例
   function renderCategorySpectrum(cycle) {
     const barEl = el('categorySpectrumBar');
     const legendEl = el('categorySpectrumLegend');
     const { totalSpent, sorted } = collectCycleSpendingByCategory(cycle);
 
     if (totalSpent <= 0 || sorted.length === 0) {
-      barEl.innerHTML = '';
-      legendEl.innerHTML = '<span class="spectrum-empty-hint">记一笔后，这里将按颜色展示各类消费占比</span>';
+      ui.lastSpectrumModel = null;
+      barEl.innerHTML = `<svg class="hero-pie-svg" width="66" height="66" viewBox="0 0 100 100" aria-label="暂无消费占比">
+        <circle cx="50" cy="50" r="39" fill="none" stroke="var(--separator)" stroke-width="14" />
+        <text x="50" y="47" text-anchor="middle" font-size="9.5" fill="var(--text-secondary)">支出占比</text>
+        <text x="50" y="60" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-tertiary)">暂无</text>
+      </svg>`;
+      legendEl.innerHTML = '<span class="spectrum-empty-hint">记一笔后这里按颜色展示环形占比</span>';
       return;
     }
 
     // 最多显示前 4 个核心分类，超出部分汇总为「其他」，保持 Apple Card 视觉极简
-    let slices = sorted;
+    let slices = sorted.map((s) => ({ ...s, specKey: s.key }));
+    let otherSubcats = [];
     if (sorted.length > 4) {
-      const top4 = sorted.slice(0, 4);
-      const restAmt = Math.round(sorted.slice(4).reduce((s, x) => s + x.amount, 0) * 100) / 100;
-      slices = [...top4, { name: '其他', color: '#b8bcc6', amount: restAmt }];
+      const top4 = sorted.slice(0, 4).map((s) => ({ ...s, specKey: s.key }));
+      otherSubcats = sorted.slice(4);
+      const restAmt = Math.round(otherSubcats.reduce((s, x) => s + x.amount, 0) * 100) / 100;
+      slices = [...top4, { id: '__other__', key: '__other__', specKey: '__other__', name: '其他', color: '#b8bcc6', amount: restAmt }];
     }
 
     // 计算精确到整数或 1 位小数的百分比，确保各段直观清晰
@@ -834,17 +845,215 @@
       return { ...s, rawPct, pctText };
     });
 
-    barEl.innerHTML = items.map((item) => `
-      <button type="button" class="spectrum-seg" style="flex:${item.rawPct.toFixed(2)} 1 0;background:${item.color}" data-spec-name="${escapeHtml(item.name)}" data-spec-amt="${item.amount.toFixed(2)}" data-spec-pct="${item.rawPct.toFixed(1)}" aria-label="${escapeHtml(item.name)} ${item.pctText}"></button>
-    `).join('');
+    ui.lastSpectrumModel = {
+      cycleId: cycle.id,
+      cycleTitle: cycle.title,
+      totalSpent,
+      sorted,
+      slices: items,
+      otherSubcats
+    };
+
+    const r = 39;
+    const circ = 2 * Math.PI * r;
+    const gap = items.length > 1 ? 2.2 : 0;
+    let offset = 0;
+    const arcsHtml = items.map((item) => {
+      const arcLen = Math.max(4, (item.rawPct / 100) * circ - gap);
+      const seg = `<circle class="hero-pie-slice" cx="50" cy="50" r="${r}" fill="none" stroke="${item.color}" stroke-width="14" stroke-dasharray="${arcLen.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" data-spec-key="${escapeHtml(item.specKey)}" aria-label="${escapeHtml(item.name)} ${item.pctText}" />`;
+      offset += (item.rawPct / 100) * circ;
+      return seg;
+    }).join('');
+
+    barEl.innerHTML = `<svg class="hero-pie-svg" width="66" height="66" viewBox="0 0 100 100" aria-label="消费占比饼图">
+      <g transform="rotate(-90 50 50)">
+        <circle cx="50" cy="50" r="${r}" fill="none" stroke="var(--separator)" stroke-width="14" />
+        ${arcsHtml}
+      </g>
+      <g class="hero-pie-center" data-spec-key="__all__">
+        <circle cx="50" cy="50" r="28" fill="transparent" />
+        <text x="50" y="46" text-anchor="middle" font-size="9.5" fill="var(--text-secondary)">支出占比</text>
+        <text x="50" y="59" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-primary)">点看明细</text>
+      </g>
+    </svg>`;
 
     legendEl.innerHTML = items.map((item) => `
-      <button type="button" class="spectrum-item" data-spec-name="${escapeHtml(item.name)}" data-spec-amt="${item.amount.toFixed(2)}" data-spec-pct="${item.rawPct.toFixed(1)}">
-        <span class="spectrum-dot" style="background:${item.color}"></span>
-        <span>${escapeHtml(item.name)}</span>
+      <button type="button" class="spectrum-item" data-spec-key="${escapeHtml(item.specKey)}">
+        <span class="spectrum-item-name">
+          <span class="spectrum-dot" style="background:${item.color}"></span>
+          <span class="spectrum-item-text">${escapeHtml(item.name)}</span>
+        </span>
         <span class="spectrum-pct tabular">${item.pctText}</span>
       </button>
     `).join('');
+  }
+
+  function getCycleExpensesForKeys(cycle, targetKeysSet) {
+    const out = [];
+    const list = (cycle?.records || []).slice().sort((a, b) => compareRecordsChrono(b, a));
+    for (const r of list) {
+      if (r.type === 'transfer_internal' || r.type === 'transfer_to_savings') {
+        const fee = Math.max(0, Number(r.fee || 0));
+        if (fee > 0 && targetKeysSet.has('fee')) {
+          out.push({ rec: r, catInfo: getCategoryInfo('expense', 'fee'), amt: fee, isFee: true });
+        }
+        continue;
+      }
+      if (r.type !== 'expense') continue;
+      const key = r.isTransfer ? `tr_${r.linkedAccountId || 'acct'}` : r.categoryId;
+      if (targetKeysSet.has(key)) {
+        out.push({ rec: r, catInfo: getCategoryInfo('expense', r.categoryId, r.categoryName, r), amt: Number(r.amount || 0), isFee: false });
+      }
+    }
+    return out;
+  }
+
+  function openCategoryDrawer(specKey = '__all__') {
+    const cycle = getViewingCycle();
+    if (!cycle || !ui.lastSpectrumModel || ui.lastSpectrumModel.cycleId !== cycle.id) {
+      showToast('本期暂无支出明细');
+      return;
+    }
+    ui.catDrawerKey = specKey || '__all__';
+    ui.catDrawerSubKey = null;
+    renderCategoryDrawer();
+    el('catDrawerModal').classList.remove('hidden');
+  }
+
+  function closeCategoryDrawer() {
+    el('catDrawerModal').classList.add('hidden');
+  }
+
+  function renderCategoryDrawer() {
+    const cycle = getViewingCycle();
+    const model = ui.lastSpectrumModel;
+    if (!cycle || !model) {
+      closeCategoryDrawer();
+      return;
+    }
+
+    el('catDrawerTitle').textContent = '分类消费明细';
+    el('catDrawerSub').textContent = `${cycle.title} · 共花 ${formatMoney(model.totalSpent)}`;
+
+    const tabsEl = el('catDrawerTabs');
+    tabsEl.innerHTML = `<button type="button" class="cat-drawer-tab ${ui.catDrawerKey === '__all__' ? 'active' : ''}" data-drawer-tab="__all__">全部排行</button>` +
+      model.slices.map((s) => `
+        <button type="button" class="cat-drawer-tab ${ui.catDrawerKey === s.specKey ? 'active' : ''}" data-drawer-tab="${escapeHtml(s.specKey)}">
+          <span class="spectrum-dot" style="background:${s.color}"></span>
+          <span>${escapeHtml(s.name)}</span>
+        </button>
+      `).join('');
+
+    const bodyEl = el('catDrawerBody');
+
+    if (ui.catDrawerKey === '__all__') {
+      const topKeys = new Set(model.slices.filter((s) => s.specKey !== '__other__').map((s) => s.specKey));
+      bodyEl.innerHTML = `<div class="cat-drawer-rank-card">
+        <div class="picker-mini-label">点击任意分类直达对应账单明细</div>
+        ${model.sorted.map((item) => {
+          const pctStr = item.pct >= 10 ? `${Math.round(item.pct)}%` : `${item.pct.toFixed(1)}%`;
+          const jumpKey = topKeys.has(item.key) ? item.key : '__other__';
+          const jumpSub = topKeys.has(item.key) ? '' : item.key;
+          return `<button type="button" class="cat-drawer-rank-row" data-drawer-tab="${escapeHtml(jumpKey)}" data-drawer-sub="${escapeHtml(jumpSub)}">
+            <div class="cat-drawer-rank-top">
+              <span class="inline-flex items-center gap-1.5 font-medium"><span class="spectrum-dot" style="background:${item.color}"></span>${escapeHtml(item.name)}</span>
+              <span class="tabular"><strong>${formatMoney(item.amount)}</strong> <span class="meta-text">${pctStr}</span></span>
+            </div>
+            <div class="cat-drawer-rank-track">
+              <div class="cat-drawer-rank-fill" style="width:${Math.max(2, item.pct).toFixed(1)}%;background:${item.color}"></div>
+            </div>
+          </button>`;
+        }).join('')}
+      </div>`;
+      return;
+    }
+
+    const activeSlice = model.slices.find((s) => s.specKey === ui.catDrawerKey) || model.slices[0];
+    if (!activeSlice) return;
+
+    const isOther = activeSlice.specKey === '__other__';
+    let targetKeys = new Set();
+    if (isOther) {
+      if (ui.catDrawerSubKey) {
+        targetKeys.add(ui.catDrawerSubKey);
+      } else {
+        for (const sc of model.otherSubcats) targetKeys.add(sc.key);
+      }
+    } else {
+      targetKeys.add(activeSlice.specKey);
+    }
+
+    const bills = getCycleExpensesForKeys(cycle, targetKeys);
+    const activeSum = Math.round(bills.reduce((s, b) => s + b.amt, 0) * 100) / 100;
+    const activePct = model.totalSpent > 0 ? (activeSum / model.totalSpent) * 100 : 0;
+    const pctLabel = activePct >= 10 ? `${Math.round(activePct)}%` : `${activePct.toFixed(1)}%`;
+    const subItem = isOther && ui.catDrawerSubKey
+      ? model.otherSubcats.find((sc) => sc.key === ui.catDrawerSubKey)
+      : null;
+
+    const summaryColor = subItem ? subItem.color : activeSlice.color;
+    const summaryName = subItem ? `${activeSlice.name} · ${subItem.name}` : activeSlice.name;
+    const summaryIcon = subItem
+      ? getCategoryIconSvg(subItem)
+      : (isOther ? ICONS.tag : getCategoryIconSvg(activeSlice));
+
+    const subcatsHtml = (isOther && model.otherSubcats.length > 0) ? `
+      <div class="cat-drawer-subcats">
+        <div class="cat-drawer-subcats-head">
+          <span>「其他」共包含 ${model.otherSubcats.length} 个分类（点击筛选）</span>
+          ${ui.catDrawerSubKey ? '<button type="button" class="text-link-btn" data-drawer-sub="">看全部</button>' : ''}
+        </div>
+        <div class="cat-drawer-subcat-list">
+          ${model.otherSubcats.map((sc) => `
+            <button type="button" class="cat-subcat-chip ${ui.catDrawerSubKey === sc.key ? 'active' : ''}" data-drawer-sub="${escapeHtml(sc.key)}">
+              <span class="spectrum-dot" style="background:${sc.color}"></span>
+              <span>${escapeHtml(sc.name)}</span>
+              <strong class="tabular">${formatMoney(sc.amount)}</strong>
+            </button>
+          `).join('')}
+        </div>
+      </div>` : '';
+
+    const billsHtml = bills.length > 0 ? `
+      <div class="cat-drawer-list">
+        ${bills.map(({ rec, catInfo, amt, isFee }) => {
+          const acct = isFee
+            ? (rec.fromAccountId ? getAccountById(rec.fromAccountId) : null)
+            : (rec.accountId ? getAccountById(rec.accountId) : null);
+          const metaParts = [formatRecordDateTime(rec)];
+          if (isFee && rec.toAccountId) {
+            const toAcc = getAccountById(rec.toAccountId);
+            if (toAcc) metaParts.push(`调拨至${toAcc.name}`);
+          }
+          if (rec.note) metaParts.push(rec.note);
+          return `<button type="button" class="cat-drawer-bill" data-drawer-bill="${rec.id}">
+            <div class="item-mid">
+              <div class="item-title">
+                <span class="item-title-name">${escapeHtml(catInfo.name)}${acct ? `<span class="acct-tag">${escapeHtml(acct.name)}</span>` : ''}</span>
+              </div>
+              <div class="item-sub">${escapeHtml(metaParts.filter(Boolean).join(' · '))}</div>
+            </div>
+            <div class="item-right">
+              <div class="item-amount expense tabular">-${formatMoney(amt)}</div>
+            </div>
+          </button>`;
+        }).join('')}
+      </div>` : '<div class="collapse-empty">暂无明细记录</div>';
+
+    bodyEl.innerHTML = `
+      <div class="cat-drawer-summary">
+        <div class="cat-drawer-summary-left">
+          <div class="cat-badge" style="background:${summaryColor}1a;color:${summaryColor}">${summaryIcon}</div>
+          <div>
+            <div class="cat-drawer-summary-name">${escapeHtml(summaryName)}</div>
+            <div class="cat-drawer-summary-sub">共 ${bills.length} 笔 · 占本期已花 ${pctLabel}</div>
+          </div>
+        </div>
+        <div class="cat-drawer-summary-amt tabular">${formatMoney(activeSum)}</div>
+      </div>
+      ${subcatsHtml}
+      ${billsHtml}
+    `;
   }
 
   // ==================== 顶部周期卡片渲染 ====================
@@ -875,17 +1084,20 @@
 
     const statusPill = el('cycleStatusPill');
     const pocketStripEl = el('pocketBalancesStrip');
+    const thirdValEl = el('thirdMetricValue');
     if (cycle.status === 'active') {
-      el('cycleDateRange').textContent = `${shortDate(cycle.startDate)}起 · 第${m.usedDays}天`;
-      statusPill.textContent = '进行中';
+      el('cycleDateRange').textContent = `${shortDate(cycle.startDate)}起`;
+      statusPill.textContent = `第${m.usedDays}天`;
       statusPill.classList.add('active');
       el('remainTitleLabel').textContent = '剩余生活费';
       if (m.savedEarly > 0 && m.topup === 0) {
         el('thirdMetricLabel').textContent = '已转存';
-        el('thirdMetricValue').textContent = formatMoney(m.savedEarly);
+        thirdValEl.textContent = formatMoney(m.savedEarly);
+        thirdValEl.classList.remove('plus');
       } else {
         el('thirdMetricLabel').textContent = '加钱';
-        el('thirdMetricValue').textContent = m.topup > 0 ? `+${formatMoney(m.topup)}` : '¥0';
+        thirdValEl.textContent = m.topup > 0 ? `+${formatMoney(m.topup)}` : '¥0';
+        thirdValEl.classList.toggle('plus', m.topup > 0);
       }
 
       // 渲染各消费口袋实时分布胶囊（点击即可快捷调拨）
@@ -914,7 +1126,8 @@
       statusPill.classList.remove('active');
       el('remainTitleLabel').textContent = '本期结余';
       el('thirdMetricLabel').textContent = '存卡';
-      el('thirdMetricValue').textContent = formatMoney(cycle.savedToCardAmount || 0);
+      thirdValEl.textContent = formatMoney(cycle.savedToCardAmount || 0);
+      thirdValEl.classList.remove('plus');
 
       pocketStripEl.classList.add('hidden');
       el('activeCycleActions').classList.add('hidden');
@@ -928,7 +1141,7 @@
     }
 
     const recvAcc = cycle.receiveAccountId ? getAccountById(cycle.receiveAccountId) : null;
-    el('cycleInitialLabel').textContent = recvAcc ? `发放 · ${recvAcc.name}` : '发放';
+    el('cycleInitialLabel').textContent = recvAcc ? `发放·${recvAcc.name}` : '发放';
     el('cycleInitialAmount').textContent = formatMoney(cycle.initialAmount);
     el('cycleSpentAmount').textContent = formatMoney(m.spent);
 
@@ -2954,14 +3167,49 @@
       }
     });
 
-    // 点击多彩光谱条色块或图例，轻提示展示该分类精确金额与占比
+    // 点击右侧环形饼图扇区、中心或分类百分比，直接打开方案 A 分类消费明细抽屉
     const handleSpectrumTap = (e) => {
-      const hit = e.target.closest('[data-spec-name]');
+      const hit = e.target.closest('[data-spec-key]');
       if (!hit) return;
-      showToast(`${hit.dataset.specName}：共 ¥${hit.dataset.specAmt}（占 ${hit.dataset.specPct}%）`);
+      openCategoryDrawer(hit.dataset.specKey);
     };
     el('categorySpectrumBar').addEventListener('click', handleSpectrumTap);
     el('categorySpectrumLegend').addEventListener('click', handleSpectrumTap);
+
+    el('closeCatDrawerBtn').addEventListener('click', closeCategoryDrawer);
+    el('catDrawerBackdrop').addEventListener('click', closeCategoryDrawer);
+    el('catDrawerTabs').addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-drawer-tab]');
+      if (!tab) return;
+      ui.catDrawerKey = tab.dataset.drawerTab;
+      ui.catDrawerSubKey = null;
+      renderCategoryDrawer();
+    });
+    el('catDrawerBody').addEventListener('click', (e) => {
+      const jump = e.target.closest('[data-drawer-tab]');
+      if (jump) {
+        ui.catDrawerKey = jump.dataset.drawerTab;
+        ui.catDrawerSubKey = jump.dataset.drawerSub || null;
+        renderCategoryDrawer();
+        return;
+      }
+      const sub = e.target.closest('[data-drawer-sub]');
+      if (sub) {
+        const nextSub = sub.dataset.drawerSub || null;
+        ui.catDrawerSubKey = ui.catDrawerSubKey === nextSub ? null : nextSub;
+        renderCategoryDrawer();
+        return;
+      }
+      const billBtn = e.target.closest('[data-drawer-bill]');
+      if (billBtn) {
+        const cycle = getViewingCycle();
+        const rec = (cycle?.records || []).find((r) => r.id === billBtn.dataset.drawerBill);
+        if (rec) {
+          closeCategoryDrawer();
+          openEntryModal(rec);
+        }
+      }
+    });
 
     let searchTimer = null;
     el('searchInput').addEventListener('input', (e) => {
