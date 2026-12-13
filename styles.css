@@ -484,6 +484,28 @@ button {
   text-align: left;
 }
 
+.hero-card .hero-metric-btn {
+  border: none;
+  background: transparent;
+  width: calc(100% + 6px);
+  margin: -2px -3px;
+  padding: 2px 3px;
+  border-radius: 7px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.hero-card .hero-metric-btn:active {
+  background: var(--accent-soft);
+}
+
+.metric-chevron {
+  margin-left: 2px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
 .hero-card .hero-metric:not(:last-child)::after {
   display: none;
 }

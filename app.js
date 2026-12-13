@@ -1,5 +1,5 @@
 (() => {
-  const APP_VERSION = 'v33';
+  const APP_VERSION = 'v34';
   const STORAGE_KEY = 'allowance_ledger_data_v1';
   const BANNER_DISMISSED_KEY = 'allowance_banner_closed_v1';
   let manualUpdatePending = false;
@@ -357,9 +357,11 @@
     catManageFromSettings: false,
     customIconKey: 'tag',
     customColor: '#007aff',
-    // 首页饼图分类明细抽屉状态（方案 A）
+    // 首页饼图分类 / 加钱明细抽屉状态（方案 A）
+    catDrawerMode: 'expense', // 'expense' | 'topup' | 'saved_early' | 'settled_rollover'
     catDrawerKey: '__all__',
     catDrawerSubKey: null,
+    thirdMetricAction: 'topup',
     lastSpectrumModel: null,
     // 账户添加/编辑状态
     editingAccountId: null,
@@ -908,9 +910,40 @@
     return out;
   }
 
-  function openCategoryDrawer(specKey = '__all__') {
+  function collectCycleTopupsByCategory(cycle) {
+    const byCat = new Map();
+    let totalTopup = 0;
+    const list = (cycle?.records || []).slice().sort((a, b) => compareRecordsChrono(b, a));
+    const bills = [];
+    for (const r of list) {
+      if (r.type !== 'topup') continue;
+      const amt = Math.round(Number(r.amount || 0) * 100) / 100;
+      totalTopup = Math.round((totalTopup + amt) * 100) / 100;
+      const key = r.isTransfer ? `tr_in_${r.fromAccountId || r.linkedAccountId || 'acct'}` : (r.categoryId || 'extra');
+      const catInfo = getCategoryInfo('topup', r.categoryId, r.categoryName, r);
+      const prev = byCat.get(key) || { amount: 0, count: 0, info: catInfo };
+      prev.amount = Math.round((prev.amount + amt) * 100) / 100;
+      prev.count += 1;
+      byCat.set(key, prev);
+      bills.push({ rec: r, catInfo, amt, key });
+    }
+    const sorted = Array.from(byCat.entries())
+      .map(([key, { amount, count, info }]) => ({
+        ...info,
+        key,
+        amount,
+        count,
+        pct: totalTopup > 0 ? (amount / totalTopup) * 100 : 0
+      }))
+      .sort((a, b) => b.amount - a.amount);
+    return { totalTopup, sorted, bills };
+  }
+
+  function openCategoryDrawer(specKey = '__all__', mode = 'expense') {
     const cycle = getViewingCycle();
-    if (!cycle || !ui.lastSpectrumModel || ui.lastSpectrumModel.cycleId !== cycle.id) {
+    if (!cycle) return;
+    ui.catDrawerMode = mode || 'expense';
+    if (ui.catDrawerMode === 'expense' && (!ui.lastSpectrumModel || ui.lastSpectrumModel.cycleId !== cycle.id)) {
       showToast('本期暂无支出明细');
       return;
     }
@@ -926,8 +959,185 @@
 
   function renderCategoryDrawer() {
     const cycle = getViewingCycle();
+    if (!cycle) {
+      closeCategoryDrawer();
+      return;
+    }
+
+    const tabsEl = el('catDrawerTabs');
+    const bodyEl = el('catDrawerBody');
+
+    // 加钱明细模式
+    if (ui.catDrawerMode === 'topup') {
+      const { totalTopup, sorted, bills } = collectCycleTopupsByCategory(cycle);
+      el('catDrawerTitle').textContent = '加钱明细';
+      el('catDrawerSub').textContent = `${cycle.title} · 共加钱 ${totalTopup > 0 ? '+' + formatMoney(totalTopup) : '¥0.00'}`;
+
+      if (bills.length === 0) {
+        tabsEl.innerHTML = '';
+        bodyEl.innerHTML = `<div class="cat-drawer-summary">
+          <div class="cat-drawer-summary-left">
+            <div class="cat-badge" style="background:var(--green-soft);color:var(--green)">${ICONS.extra}</div>
+            <div>
+              <div class="cat-drawer-summary-name">本期暂无加钱记录</div>
+              <div class="cat-drawer-summary-sub">退款、兼职、补贴或从专卡转入都会汇总在这里</div>
+            </div>
+          </div>
+          <div class="cat-drawer-summary-amt tabular">¥0.00</div>
+        </div>`;
+        return;
+      }
+
+      if (ui.catDrawerKey !== '__all__' && !sorted.some((s) => s.key === ui.catDrawerKey)) {
+        ui.catDrawerKey = '__all__';
+      }
+
+      tabsEl.innerHTML = `<button type="button" class="cat-drawer-tab ${ui.catDrawerKey === '__all__' ? 'active' : ''}" data-drawer-tab="__all__">全部 (${bills.length})</button>` +
+        sorted.map((s) => `
+          <button type="button" class="cat-drawer-tab ${ui.catDrawerKey === s.key ? 'active' : ''}" data-drawer-tab="${escapeHtml(s.key)}">
+            <span class="spectrum-dot" style="background:${s.color}"></span>
+            <span>${escapeHtml(s.name)}</span>
+          </button>
+        `).join('');
+
+      const activeGroup = ui.catDrawerKey === '__all__' ? null : sorted.find((s) => s.key === ui.catDrawerKey);
+      const filteredBills = activeGroup ? bills.filter((b) => b.key === activeGroup.key) : bills;
+      const sumAmt = activeGroup ? activeGroup.amount : totalTopup;
+      const pctText = activeGroup ? `${(activeGroup.pct >= 10 ? Math.round(activeGroup.pct) : activeGroup.pct.toFixed(1))}%` : '100%';
+      const summaryIcon = activeGroup ? getCategoryIconSvg(activeGroup) : ICONS.extra;
+      const summaryColor = activeGroup ? activeGroup.color : '#2cc76f';
+
+      const sourceChipsHtml = (ui.catDrawerKey === '__all__' && sorted.length > 1) ? `
+        <div class="cat-drawer-subcats">
+          <div class="cat-drawer-subcats-head">
+            <span>按加钱来源筛选（共 ${sorted.length} 类）</span>
+          </div>
+          <div class="cat-drawer-subcat-list">
+            ${sorted.map((s) => `
+              <button type="button" class="cat-subcat-chip" data-drawer-tab="${escapeHtml(s.key)}">
+                <span class="spectrum-dot" style="background:${s.color}"></span>
+                <span>${escapeHtml(s.name)} (${s.count})</span>
+                <strong class="tabular">+${formatMoney(s.amount)}</strong>
+              </button>
+            `).join('')}
+          </div>
+        </div>` : '';
+
+      const billsHtml = `<div class="cat-drawer-list">
+        ${filteredBills.map(({ rec, catInfo, amt }) => {
+          const toAcc = rec.toAccountId
+            ? getAccountById(rec.toAccountId)
+            : (rec.accountId ? getAccountById(rec.accountId) : null);
+          const metaParts = [formatRecordDateTime(rec)];
+          if (rec.note) metaParts.push(rec.note);
+          return `<button type="button" class="cat-drawer-bill" data-drawer-bill="${rec.id}">
+            <div class="item-mid">
+              <div class="item-title">
+                <span class="item-title-name">${escapeHtml(catInfo.name)}${toAcc ? `<span class="acct-tag">入 ${escapeHtml(toAcc.name)}</span>` : ''}</span>
+              </div>
+              <div class="item-sub">${escapeHtml(metaParts.filter(Boolean).join(' · '))}</div>
+            </div>
+            <div class="item-right">
+              <div class="item-amount topup tabular">+${formatMoney(amt)}</div>
+            </div>
+          </button>`;
+        }).join('')}
+      </div>`;
+
+      bodyEl.innerHTML = `
+        <div class="cat-drawer-summary">
+          <div class="cat-drawer-summary-left">
+            <div class="cat-badge" style="background:${summaryColor}1a;color:${summaryColor}">${summaryIcon}</div>
+            <div>
+              <div class="cat-drawer-summary-name">${escapeHtml(activeGroup ? activeGroup.name : '本期加钱合计')}</div>
+              <div class="cat-drawer-summary-sub">共 ${filteredBills.length} 笔入账${activeGroup ? ` · 占加钱 ${pctText}` : ' · 点击下方记录可修改'}</div>
+            </div>
+          </div>
+          <div class="cat-drawer-summary-amt tabular" style="color:var(--green)">+${formatMoney(sumAmt)}</div>
+        </div>
+        ${sourceChipsHtml}
+        ${billsHtml}
+      `;
+      return;
+    }
+
+    // 提前转存 / 已结算归集明细模式
+    if (ui.catDrawerMode === 'saved_early' || ui.catDrawerMode === 'settled_rollover') {
+      const earlyRecords = (cycle.records || [])
+        .filter((r) => r.type === 'transfer_to_savings')
+        .sort((a, b) => compareRecordsChrono(b, a));
+      const { totalTopup, bills: topupBills } = collectCycleTopupsByCategory(cycle);
+      const isSettled = ui.catDrawerMode === 'settled_rollover';
+      const savedTotal = isSettled
+        ? Number(cycle.savedToCardAmount || 0)
+        : Math.round(earlyRecords.reduce((s, r) => s + Number(r.amount || 0), 0) * 100) / 100;
+
+      el('catDrawerTitle').textContent = isSettled ? '本期存卡与资金明细' : '提前存卡明细';
+      el('catDrawerSub').textContent = `${cycle.title} · ${isSettled ? '结余存卡' : '已转存'} ${formatMoney(savedTotal)}`;
+      tabsEl.innerHTML = '';
+
+      const targetAcc = cycle.savedToAccountId ? getAccountById(cycle.savedToAccountId) : null;
+      const targetName = targetAcc ? targetAcc.name : (cycle.savedToAccountName || '存钱卡');
+      const earlyListHtml = earlyRecords.length > 0 ? `
+        <div class="cat-drawer-list">
+          ${earlyRecords.map((rec) => {
+            const catInfo = getCategoryInfo(rec.type, rec.categoryId, rec.categoryName, rec);
+            const metaParts = [formatRecordDateTime(rec)];
+            if (rec.fee > 0) metaParts.push(`手续费 ¥${Number(rec.fee).toFixed(2)}`);
+            if (rec.note) metaParts.push(rec.note);
+            return `<button type="button" class="cat-drawer-bill" data-drawer-bill="${rec.id}">
+              <div class="item-mid">
+                <div class="item-title">
+                  <span class="item-title-name">${escapeHtml(catInfo.name)}</span>
+                </div>
+                <div class="item-sub">${escapeHtml(metaParts.filter(Boolean).join(' · '))}</div>
+              </div>
+              <div class="item-right">
+                <div class="item-amount transfer_savings tabular">-${formatMoney(rec.amount)}</div>
+              </div>
+            </button>`;
+          }).join('')}
+        </div>` : '';
+
+      const topupSectionHtml = (isSettled && topupBills.length > 0) ? `
+        <div class="cat-drawer-subcats">
+          <div class="cat-drawer-subcats-head">
+            <span>本期加钱记录（共 ${topupBills.length} 笔 · +${formatMoney(totalTopup)}）</span>
+          </div>
+          <div class="cat-drawer-list">
+            ${topupBills.map(({ rec, catInfo, amt }) => `
+              <button type="button" class="cat-drawer-bill" data-drawer-bill="${rec.id}">
+                <div class="item-mid">
+                  <div class="item-title"><span class="item-title-name">${escapeHtml(catInfo.name)}</span></div>
+                  <div class="item-sub">${escapeHtml([formatRecordDateTime(rec), rec.note].filter(Boolean).join(' · '))}</div>
+                </div>
+                <div class="item-right">
+                  <div class="item-amount topup tabular">+${formatMoney(amt)}</div>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+        </div>` : '';
+
+      bodyEl.innerHTML = `
+        <div class="cat-drawer-summary">
+          <div class="cat-drawer-summary-left">
+            <div class="cat-badge" style="background:var(--green-soft);color:var(--green)">${ICONS.transfer_out}</div>
+            <div>
+              <div class="cat-drawer-summary-name">${isSettled ? `已归集至「${escapeHtml(targetName)}」` : '提前存卡合计'}</div>
+              <div class="cat-drawer-summary-sub">${isSettled ? (cycle.settledDate ? `${shortDate(cycle.settledDate)} 结算` : '已结算归集') : `共 ${earlyRecords.length} 笔提前转存`}</div>
+            </div>
+          </div>
+          <div class="cat-drawer-summary-amt tabular" style="color:var(--green)">${formatMoney(savedTotal)}</div>
+        </div>
+        ${earlyListHtml}
+        ${topupSectionHtml}
+      `;
+      return;
+    }
+
     const model = ui.lastSpectrumModel;
-    if (!cycle || !model) {
+    if (!model) {
       closeCategoryDrawer();
       return;
     }
@@ -935,7 +1145,6 @@
     el('catDrawerTitle').textContent = '分类消费明细';
     el('catDrawerSub').textContent = `${cycle.title} · 共花 ${formatMoney(model.totalSpent)}`;
 
-    const tabsEl = el('catDrawerTabs');
     tabsEl.innerHTML = `<button type="button" class="cat-drawer-tab ${ui.catDrawerKey === '__all__' ? 'active' : ''}" data-drawer-tab="__all__">全部排行</button>` +
       model.slices.map((s) => `
         <button type="button" class="cat-drawer-tab ${ui.catDrawerKey === s.specKey ? 'active' : ''}" data-drawer-tab="${escapeHtml(s.specKey)}">
@@ -943,8 +1152,6 @@
           <span>${escapeHtml(s.name)}</span>
         </button>
       `).join('');
-
-    const bodyEl = el('catDrawerBody');
 
     if (ui.catDrawerKey === '__all__') {
       const topKeys = new Set(model.slices.filter((s) => s.specKey !== '__other__').map((s) => s.specKey));
@@ -1094,10 +1301,12 @@
         el('thirdMetricLabel').textContent = '已转存';
         thirdValEl.textContent = formatMoney(m.savedEarly);
         thirdValEl.classList.remove('plus');
+        ui.thirdMetricAction = 'saved_early';
       } else {
         el('thirdMetricLabel').textContent = '加钱';
         thirdValEl.textContent = m.topup > 0 ? `+${formatMoney(m.topup)}` : '¥0';
         thirdValEl.classList.toggle('plus', m.topup > 0);
+        ui.thirdMetricAction = 'topup';
       }
 
       // 渲染各消费口袋实时分布胶囊（点击即可快捷调拨）
@@ -1128,6 +1337,7 @@
       el('thirdMetricLabel').textContent = '存卡';
       thirdValEl.textContent = formatMoney(cycle.savedToCardAmount || 0);
       thirdValEl.classList.remove('plus');
+      ui.thirdMetricAction = 'settled_rollover';
 
       pocketStripEl.classList.add('hidden');
       el('activeCycleActions').classList.add('hidden');
@@ -3171,10 +3381,12 @@
     const handleSpectrumTap = (e) => {
       const hit = e.target.closest('[data-spec-key]');
       if (!hit) return;
-      openCategoryDrawer(hit.dataset.specKey);
+      openCategoryDrawer(hit.dataset.specKey, 'expense');
     };
     el('categorySpectrumBar').addEventListener('click', handleSpectrumTap);
     el('categorySpectrumLegend').addEventListener('click', handleSpectrumTap);
+    el('spentMetricBtn').addEventListener('click', () => openCategoryDrawer('__all__', 'expense'));
+    el('thirdMetricBtn').addEventListener('click', () => openCategoryDrawer('__all__', ui.thirdMetricAction || 'topup'));
 
     el('closeCatDrawerBtn').addEventListener('click', closeCategoryDrawer);
     el('catDrawerBackdrop').addEventListener('click', closeCategoryDrawer);
